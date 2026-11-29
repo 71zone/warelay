@@ -54,6 +54,10 @@ Changes that touch delivery must keep these, with tests:
 - Never write tests that message real contacts or submit real prompts. Use fake adapters; see `tests/support/core-fixtures.ts`.
 - Do not commit anything from a data directory (`state.json`, `whatsapp/`, `server-token`, `bridge.lock`), a BrowserOS profile, `.env*` files or backups. `.gitignore`, `.dockerignore` and the `package.json` `files` list exclude them; do not weaken those allowlists.
 
+## Commits and releases
+
+Use [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `docs:`, `chore:`; `!` or a `BREAKING CHANGE:` footer for breaking changes). CI lints every commit in a pull request. On `main`, release-please keeps one release PR open that bumps `package.json` and updates `CHANGELOG.md`; merging it tags the version and creates the GitHub Release. Nothing is published to npm or a registry.
+
 ## Dependencies and licenses
 
 Every new runtime dependency changes what a distribution contains. Prefer none. If you add one, record its declared license in `THIRD_PARTY_NOTICES.md`, and raise it in the change description if it is copyleft. The project is `"private": true` on purpose and CI never publishes. Do not change that, add a publish workflow or push container images without an explicit maintainer decision (see `THIRD_PARTY_NOTICES.md` for the unresolved license questions).

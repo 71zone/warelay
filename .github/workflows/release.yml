@@ -1,0 +1,21 @@
+name: Release
+
+# Keeps one release PR open on main. It bumps package.json and writes
+# CHANGELOG.md from the conventional commits. Merging it tags the release and
+# creates the GitHub Release. Nothing is published to npm or a registry.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
