@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/71zone/warelay/compare/warelay-v1.1.0...warelay-v1.1.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* connect with the current WhatsApp Web version ([589b8d0](https://github.com/71zone/warelay/commit/589b8d0c119cdb2169dac64935bbc1b6c115351e))
+
 ## [1.1.0](https://github.com/71zone/warelay/compare/warelay-v1.0.0...warelay-v1.1.0) (2026-11-29)
 
 
