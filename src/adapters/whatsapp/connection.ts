@@ -1,4 +1,4 @@
-import makeWASocket, { Browsers, DisconnectReason, useMultiFileAuthState } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, useMultiFileAuthState } from "@whiskeysockets/baileys";
 import type { BaileysEventMap, WASocket } from "@whiskeysockets/baileys";
 import { chmod, rm } from "node:fs/promises";
 import { pino } from "pino";
@@ -227,7 +227,11 @@ export function createConnection(options: ConnectionOptions): Connection {
     // QR pairing leaves `registered` false; `me` is set once this device is linked.
     paired = Boolean(state.creds.me?.id) || everOpened;
     if (stopping || finished) return;
+    // The version bundled with Baileys ages; WhatsApp answers an old one with 405 "Connection Failure" before any login. Ask WhatsApp Web for the current one and keep the bundled version only when that lookup fails.
+    const latest = await fetchLatestWaWebVersion().catch(() => undefined);
+    if (stopping || finished) return;
     const current = makeWASocket({
+      ...(latest?.isLatest ? { version: latest.version } : {}),
       auth: state,
       logger: baileysLogger,
       browser: Browsers.macOS("Desktop"),
