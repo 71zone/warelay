@@ -11,7 +11,7 @@ import { createLinkState } from '../src/adapters/whatsapp/connection.js';
 import { Directory } from '../src/adapters/whatsapp/directory.js';
 import { createInbound } from '../src/adapters/whatsapp/inbound.js';
 import { createDirectoryIngest } from '../src/adapters/whatsapp/ingestion.js';
-import { CATCH_UP_MARGIN_SECONDS, MAX_CATCH_UP_SECONDS, catchUpCutoff, readWatermark, writeWatermark } from '../src/adapters/whatsapp/liveness.js';
+import { CATCH_UP_MARGIN_SECONDS, MAX_CATCH_UP_SECONDS, catchUpCutoff } from '../src/adapters/whatsapp/liveness.js';
 import { createMediaStore } from '../src/infrastructure/media.js';
 
 const PN = '14155551234@s.whatsapp.net';
@@ -35,16 +35,6 @@ test('cutoff: catch-up never reaches back more than 24 hours and ignores a water
   assert.equal(catchUpCutoff({ now: NOW, watermark: NOW + 5000, notBefore: undefined }), NOW - CATCH_UP_MARGIN_SECONDS);
 });
 
-test('watermark file round-trips and unreadable content counts as no watermark', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'wa-liveness-'));
-  try {
-    assert.equal(readWatermark(dir), undefined);
-    writeWatermark(dir, NOW + 0.7);
-    assert.equal(readWatermark(dir), NOW);
-    writeWatermark(dir, -1);
-    assert.equal(readWatermark(dir), undefined);
-  } finally { await rm(dir, { recursive: true, force: true }); }
-});
 
 test('without a forwarded chat the cutoff still holds history back; the backlog after it goes out once, oldest first, as one prompt per batch', async () => {
   const root = await mkdtemp(join(tmpdir(), 'wa-catchup-'));

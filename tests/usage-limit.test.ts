@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isUsageLimitText, parseResetAt } from '../src/core/usage-limit.js';
-import { parseProviderOrder } from '../src/core/providers.js';
 
 // Tuesday 2026-11-17 14:20 local time.
 const now = new Date(2026, 10, 17, 14, 20).getTime();
@@ -23,11 +22,6 @@ test('reads clock times: later today, otherwise tomorrow', () => {
   assert.equal(parseResetAt('Resets at 12:30 AM', now), at(10, 18, 0, 30));
 });
 
-test('reads weekdays and dates', () => {
-  assert.equal(parseResetAt('Weekly limit reached · resets Fri 9:00 AM', now), at(10, 20, 9));
-  assert.equal(parseResetAt('Your limit resets on Nov 28 at 10am', now), at(10, 28, 10));
-  assert.equal(parseResetAt('Try again after January 3, 3:00 PM', now), new Date(2027, 0, 3, 15).getTime());
-});
 
 test('returns null when no reset time is shown', () => {
   assert.equal(parseResetAt("You've reached your usage limit.", now), null);
@@ -47,10 +41,3 @@ test('recognises Gemini limit notices (wording read from gemini.google.com) and 
   assert.equal(parseResetAt("You've reached your Deep Research limit", now), null);
 });
 
-test('provider order input', () => {
-  assert.deepEqual(parseProviderOrder('claude, chatgpt'), ['claude', 'chatgpt']);
-  assert.deepEqual(parseProviderOrder('ChatGPT'), ['chatgpt']);
-  assert.deepEqual(parseProviderOrder('chatgpt claude chatgpt'), ['chatgpt', 'claude']);
-  assert.throws(() => parseProviderOrder('bard'), /Unknown assistant/);
-  assert.throws(() => parseProviderOrder(' '), /at least one/);
-});

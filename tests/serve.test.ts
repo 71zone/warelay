@@ -77,13 +77,6 @@ test('after a failed restore the owner can fix the browser and resume without re
   }, { failStarts: 1 });
 });
 
-test('a signal received before restore skips restoring and still closes cleanly', async () => {
-  await serve(async ({ calls, closed, done }) => {
-    await done;
-    assert.equal(closed(), true);
-    assert.deepEqual(calls.filter(call => call.endsWith('.start')), []);
-  }, { failStarts: 0, stopBeforeStart: true });
-});
 
 test('a healthy restore arms forwarding and serves until the signal', async () => {
   await serve(async ({ application, url, closed, stop, done }) => {

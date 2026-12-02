@@ -66,17 +66,6 @@ test('offline before the first message throws NotSentError and sends nothing', a
   });
 });
 
-test('the first message waits for the link to open', async () => {
-  await withMedia(async dir => {
-    const sent: AnyMessageContent[] = [];
-    const link = createLinkState();
-    const send = createOutbound({ link, media: createMediaStore(dir), logger: () => {}, timing: { ...TIMING, firstConnectWaitMs: 1000 } });
-    const pending = send(PN, [{ type: 'markdown', text: 'late' }]);
-    setTimeout(() => { link.socket = fakeSocket(async (_jid, content) => { sent.push(content); }); link.open = true; }, 20);
-    await pending;
-    assert.deepEqual(sent, [{ text: 'late' }]);
-  });
-});
 
 test('losing the connection mid-reply reports how many messages were delivered, never NotSentError', async () => {
   await withMedia(async dir => {

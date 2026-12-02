@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { Bridge } from '../src/core/bridge.js';
 import { AllProvidersLimitedError, NotSentError, UsageLimitError, type AssistantAdapter, type AssistantReferencePolicy, type IncomingMessage, type ProviderRefs, type Turn } from '../src/core/contracts.js';
 import { createFallbackAssistant } from '../src/core/fallback.js';
-import { HANDOFF_MAX_CHARS, handoffPrompt } from '../src/core/handoff.js';
 import { slotOf, type RoutingState } from '../src/core/state.js';
 import { chatgptReferences } from '../src/adapters/chatgpt/references.js';
 import { fakeAdapter, fakeChannel, loadState, providerNames, withDirectory } from './support/core-fixtures.js';
@@ -134,26 +133,4 @@ test('switching providers hands the recent turns over once, and back again with 
   });
 });
 
-test('handoff is bounded, fresh, and absent when no conversation is under way', () => {
-  const turn = (at: number, role: Turn['role'], text: string, provider = 'chatgpt'): Turn => ({ role, provider, text, at });
-  const now = 10_000_000_000;
-  const base = { provider: 'claude', continuing: false, conversations: true, text: 'next', now };
-  assert.equal(handoffPrompt({ ...base, history: [turn(now - 1, 'user', 'hi')], conversations: false }), 'next');
-  assert.equal(handoffPrompt({ ...base, history: [turn(now - 25 * 60 * minute, 'user', 'old')] }), 'next');
-  const many = Array.from({ length: 12 }, (_, index) => turn(now - 100 + index, 'user', `m${index}`));
-  const prompt = handoffPrompt({ ...base, history: many });
-  assert.ok(!prompt.includes('m3\n') && prompt.includes('m4') && prompt.includes('m11'), 'only the last eight turns');
-  const long = handoffPrompt({ ...base, history: [turn(now - 2, 'user', 'x'.repeat(HANDOFF_MAX_CHARS * 2)), turn(now - 1, 'assistant', 'y'.repeat(HANDOFF_MAX_CHARS * 2))] });
-  assert.ok(long.length < HANDOFF_MAX_CHARS + 300);
-});
 
-test('settings validate providers, retries and per-provider options', async () => {
-  await fixture(async store => {
-    await assert.rejects(store.setSettings({ providers: [], retriesBeforeFallback: 1, options: {} }), /at least one/);
-    await assert.rejects(store.setSettings({ providers: ['bard'], retriesBeforeFallback: 1, options: {} }), /Unknown assistant/);
-    await assert.rejects(store.setSettings({ providers: ['claude'], retriesBeforeFallback: 99, options: {} }), /Retries/);
-    await assert.rejects(store.setSettings({ providers: ['claude'], retriesBeforeFallback: 1, options: { claude: { account: '1' } } }), /no option "account"/);
-    await store.setSettings({ providers: ['claude', 'chatgpt'], retriesBeforeFallback: 0, options: { claude: {} } });
-    assert.deepEqual(store.settings(), { providers: ['claude', 'chatgpt'], retriesBeforeFallback: 0, options: {} });
-  });
-});

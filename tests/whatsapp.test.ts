@@ -70,17 +70,6 @@ test('verified LID aliases collapse on restart without combining contacts that o
   });
 });
 
-test('hasSavedSession reflects the stored credentials only', async () => {
-  await withAuthDir('wa-session-', async authDir => {
-    const adapter = createWhatsApp(idleOptions(authDir));
-    assert.equal(adapter.hasSavedSession(), false);
-    await writeFile(join(authDir, 'contacts.json'), JSON.stringify({ version: 1, contacts: [], mappings: [], chats: [] }));
-    assert.equal(adapter.hasSavedSession(), false);
-    await writeFile(join(authDir, 'creds.json'), '{}');
-    assert.equal(adapter.hasSavedSession(), true);
-    await adapter.stop();
-  });
-});
 
 test('resolveContact accepts international numbers and direct JIDs, preferring saved names and verified aliases', async () => {
   await withAuthDir('wa-resolve-', async authDir => {

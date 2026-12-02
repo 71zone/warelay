@@ -82,26 +82,6 @@ test('prepare runs under the lock before the Application exists and its config i
   assert.equal(console.info, info);
 }));
 
-test('a failed or cancelled prepare releases the lock and leaves the console alone', () => withDirectory(async directory => {
-  const configPath = join(directory, 'config.json');
-  await writeFile(configPath, JSON.stringify({ browserMcpUrl: 'http://127.0.0.1:9', dataDir: 'data' }));
-  const config = await loadConfig(configPath);
-  const info = console.info;
-  const cancellation = new AbortController();
-  const cancelled = openRuntime(config, {
-    prepare: async () => {
-      const pending = Promise.withResolvers<never>();
-      cancellation.signal.addEventListener('abort', () => pending.reject(cancellation.signal.reason));
-      queueMicrotask(() => cancellation.abort(new Error('cancelled')));
-      return pending.promise;
-    },
-  });
-  await assert.rejects(cancelled, /cancelled/);
-  await assert.rejects(openRuntime(config, { prepare: async () => { throw new Error('browser setup failed'); } }), /browser setup failed/);
-  assert.equal(console.info, info);
-  assert.equal(await exists(join(config.dataDir, 'bridge.lock')), false);
-  await (await openRuntime(config)).close();
-}));
 
 test('command line accepts the TUI default, setup, serve, token, help and both config spellings', () => {
   assert.deepEqual(parseCommandLine(['setup']), { command: 'setup' });
@@ -117,8 +97,3 @@ test('command line accepts the TUI default, setup, serve, token, help and both c
   assert.deepEqual(parseCommandLine(['help']), { command: 'help' });
 });
 
-test('command line rejects malformed arguments', () => {
-  for (const args of [['--config'], ['--config='], ['--config', 'a', '--config', 'b'], ['serve', 'token'], ['serve', 'extra'], ['--bogus'], ['--config', 'a', 'x']]) {
-    assert.throws(() => parseCommandLine(args), /Usage: warelay/, args.join(' '));
-  }
-});

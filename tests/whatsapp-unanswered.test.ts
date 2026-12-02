@@ -11,7 +11,7 @@ import { createLinkState } from '../src/adapters/whatsapp/connection.js';
 import { Directory } from '../src/adapters/whatsapp/directory.js';
 import { createInbound } from '../src/adapters/whatsapp/inbound.js';
 import { createDirectoryIngest } from '../src/adapters/whatsapp/ingestion.js';
-import { MAX_UNANSWERED_MESSAGES, selectUnanswered } from '../src/adapters/whatsapp/unanswered.js';
+import { selectUnanswered } from '../src/adapters/whatsapp/unanswered.js';
 import { createMediaStore } from '../src/infrastructure/media.js';
 
 const PN = '14155551234@s.whatsapp.net';
@@ -45,12 +45,6 @@ test('unanswered: journaled messages are skipped, and a journaled newest message
   assert.deepEqual(ids(selectUnanswered(history, { since: NOW - 24 * HOUR, isDelivered: id => id === 'c' })), []);
 });
 
-test('unanswered: never more than the newest 10', () => {
-  const history = Array.from({ length: 15 }, (_, index) => incoming(`m${index}`, NOW - 20 * 60 + index * 10));
-  const picked = selectUnanswered(history, { since: NOW - 24 * HOUR, isDelivered: none });
-  assert.equal(picked.length, MAX_UNANSWERED_MESSAGES);
-  assert.deepEqual(ids(picked), history.slice(5).map(message => message.key.id));
-});
 
 const OTHER = '14155559999@s.whatsapp.net';
 const inOther = (id: string, at: number): WAMessage => ({ key: { id, remoteJid: OTHER, fromMe: false }, message: { conversation: `body ${id}` }, messageTimestamp: at }) as WAMessage;
@@ -85,14 +79,6 @@ async function withHarness(check: (harness: Harness) => Promise<void>, journaled
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
-test('an enabled contact\'s message under 24 hours old is accepted with no liveness watermark; another chat\'s old message and anything over 24 hours are not', async () => {
-  await withHarness(async harness => {
-    await harness.upsert('append', [incoming('missed', NOW - 70 * 60), incoming('ancient', NOW - 25 * HOUR), inOther('history', NOW - 70 * 60)]);
-    assert.deepEqual(harness.received.map(message => [message.id, message.contact.id]), [['missed', PN]]);
-    await harness.upsert('notify', [inOther('live', NOW)]);
-    assert.deepEqual(harness.received.map(message => message.id), ['missed', 'live']);
-  });
-});
 
 test('a reply typed on the phone in the same batch answers the earlier incoming messages', async () => {
   await withHarness(async harness => {

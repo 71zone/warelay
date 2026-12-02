@@ -7,7 +7,7 @@ import { startHttpServer, type HttpLimits, type HttpServer } from '../../src/int
 import { Application } from '../../src/core/application.js';
 import type { AssistantAdapter, Contact, MessagingAdapter, RecentChat } from '../../src/core/contracts.js';
 import type { PersistedState } from '../../src/core/state.js';
-import type { ActivityEntry, ProjectView, StateView } from '../../src/interfaces/http/view.js';
+import type { ActivityEntry, StateView } from '../../src/interfaces/http/view.js';
 import { fakeAssistant, fakeChannel, loadState, opaqueReferences, providerNames, withDirectory } from './core-fixtures.js';
 
 export interface Reply { status: number; headers: IncomingHttpHeaders; text: string; json: unknown }
@@ -58,7 +58,6 @@ export const commandState = (reply: Reply): StateJson => asState((reply.json as 
 export const sessionInfo = (reply: Reply): { authenticated: boolean; csrfToken?: string } => reply.json as { authenticated: boolean; csrfToken?: string };
 export const activityMessage = (event: StreamEvent): string => (event.data as ActivityEntry).message;
 export const asError = (reply: Reply): ErrorJson => reply.json as ErrorJson;
-export const asProjects = (reply: Reply): ProjectView[] => (reply.json as { projects: ProjectView[] }).projects;
 
 export function sessionOf(reply: Reply): Session {
   const raw = reply.headers['set-cookie']?.[0] ?? '';

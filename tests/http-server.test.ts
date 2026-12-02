@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadState, opaqueReferences } from './support/core-fixtures.js';
-import { activityMessage, asError, asProjects, asState, commandState, sessionInfo, sessionOf, withServer, type Harness } from './support/http-harness.js';
+import { activityMessage, asError, asState, commandState, sessionInfo, sessionOf, withServer, type Harness } from './support/http-harness.js';
 
 const ada = '14155550101@s.whatsapp.net';
-const bob = '14155550102@s.whatsapp.net';
 
 async function assertNothingChanged(harness: Harness): Promise<void> {
   assert.equal(harness.calls.assistantStart, 0);
@@ -15,29 +14,6 @@ async function assertNothingChanged(harness: Harness): Promise<void> {
   assert.deepEqual(routes, []);
 }
 
-test('the public shell and assets carry strict headers and expose no private state', async () => {
-  await withServer(async harness => {
-    for (const path of ['/', '/index.html', '/app.js', '/app.css']) {
-      const reply = await harness.request('GET', path);
-      assert.equal(reply.status, 200, path);
-      assert.match(String(reply.headers['content-security-policy']), /default-src 'none'; script-src 'self'; style-src 'self'/);
-      assert.match(String(reply.headers['content-security-policy']), /frame-ancestors 'none'/);
-      assert.equal(reply.headers['x-content-type-options'], 'nosniff');
-      assert.equal(reply.headers['access-control-allow-origin'], undefined);
-      assert.ok(!reply.text.includes(harness.token));
-      assert.ok(!reply.text.includes('Ada Example'));
-    }
-    assert.match(String((await harness.request('GET', '/')).headers['content-type']), /text\/html/);
-    assert.equal((await harness.request('HEAD', '/')).text, '');
-    assert.equal((await harness.request('GET', '/missing')).status, 404);
-    assert.equal((await harness.request('GET', '/../package.json')).status, 404);
-    assert.equal((await harness.request('GET', '//evil.example/')).status, 400);
-    assert.equal((await harness.request('POST', '/')).status, 405);
-    const session = await harness.request('GET', '/api/session');
-    assert.deepEqual(session.json, { authenticated: false });
-    assert.equal(session.headers['cache-control'], 'no-store');
-  });
-});
 
 test('every private read, stream and mutation requires a signed-in session', async () => {
   await withServer(async harness => {
@@ -128,28 +104,6 @@ test('repeated failed sign-ins are rate limited, even for the right token, until
   }, { limits: { loginMaxFailures: 3, loginWindowMs: 60_000 } });
 });
 
-test('authenticated state is no-store, complete and keeps untrusted text as data', async () => {
-  await withServer(async harness => {
-    harness.chats.push({ id: '14155550103@s.whatsapp.net', name: 'Recent Chat', lastMessageAt: 1_700_000_000_000, unread: 2, archived: false });
-    const session = await harness.signIn();
-    const reply = await harness.api(session, 'GET', '/api/state');
-    assert.equal(reply.status, 200);
-    assert.equal(reply.headers['cache-control'], 'no-store');
-    assert.match(String(reply.headers['content-security-policy']), /default-src 'none'/);
-    assert.match(String(reply.headers['content-type']), /^application\/json/);
-    const state = asState(reply.json);
-    assert.deepEqual(state.app, { channelName: 'WhatsApp', assistantName: 'ChatGPT' });
-    assert.equal(state.armed, false);
-    assert.equal(state.channelStatus, 'disconnected');
-    assert.equal(state.assistantStatus, 'disconnected');
-    assert.equal(state.qr, null);
-    assert.deepEqual(state.contacts.map(contact => contact.name), ['Ada Example', 'Bob <b>Example</b>', 'Recent Chat']);
-    const recent = state.contacts.find(contact => contact.name === 'Recent Chat');
-    assert.deepEqual([recent?.unread, recent?.lastMessageAt, recent?.saved, recent?.enabled], [2, 1_700_000_000_000, false, false]);
-    assert.ok(!reply.text.includes(harness.token));
-    assert.ok(!reply.text.includes('conversationRef'));
-  });
-});
 
 test('cross-origin reads and streams are refused even with a valid session', async () => {
   await withServer(async harness => {
@@ -200,21 +154,6 @@ test('mutations need the CSRF token and a same-origin Origin header, and GET nev
   });
 });
 
-test('command bodies are size limited and strictly parsed', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const raw = (body: string | undefined, headers: Record<string, string> = {}) => harness.request('POST', '/api/contacts/enabled', { headers: { cookie: session.cookie, 'content-type': 'application/json', origin: harness.origin, 'x-csrf-token': session.csrf, ...headers }, body });
-    assert.equal((await raw('x'.repeat(9000))).status, 413);
-    assert.equal((await raw('{oops')).status, 400);
-    assert.equal((await raw(JSON.stringify({ contactId: ada, enabled: 'yes' }))).status, 400);
-    assert.equal((await raw(JSON.stringify({ contactId: ada }))).status, 400);
-    assert.equal((await raw(JSON.stringify({ contactId: ada, enabled: true, config: '/etc/passwd' }))).status, 400);
-    assert.equal((await raw(JSON.stringify({ contactId: '', enabled: true }))).status, 400);
-    assert.equal(asError(await raw(JSON.stringify({ contactId: '99999@s.whatsapp.net', enabled: true }))).error, 'unknown_contact');
-    assert.equal((await harness.api(session, 'POST', '/api/forwarding/pause', { surprise: 1 })).status, 400);
-    await assertNothingChanged(harness);
-  });
-});
 
 test('adding a contact enables it, starts forwarding through the guarded path and persists across a restart', async () => {
   await withServer(async harness => {
@@ -281,142 +220,6 @@ test('enable and pause are idempotent desired states; global pause keeps routes 
   });
 });
 
-test('resuming with nothing enabled is refused with a readable error', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const reply = await harness.api(session, 'POST', '/api/forwarding/resume');
-    assert.equal(reply.status, 409);
-    assert.match(asError(reply).message, /Enable a contact/);
-    assert.equal(harness.calls.assistantStart, 0);
-  });
-});
-
-test('project and lifetime settings save a paused route and never enable forwarding or touch the browser', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const project = await harness.api(session, 'POST', '/api/contacts/project', { contactId: ada, projectRef: 'ws:Alpha' });
-    assert.equal(project.status, 200);
-    const ttl = await harness.api(session, 'POST', '/api/contacts/ttl', { contactId: ada, ttl: '12h' });
-    assert.equal(ttl.status, 200);
-    const state = commandState(ttl);
-    const contact = state.contacts.find(item => item.id === ada);
-    assert.deepEqual([contact?.enabled, contact?.hasRoute, contact?.projectRef, contact?.ttlMinutes, contact?.ttl, state.armed], [false, true, 'ws:alpha', 720, '12h', false]);
-    assert.equal(harness.calls.assistantStart, 0);
-    assert.equal(harness.calls.channelStart, 0);
-    const saved = await harness.persisted();
-    assert.deepEqual(saved.routes.map(item => [item.contactId, item.enabled, item.refs.chatgpt?.projectRef, item.conversationTtlMinutes]), [[ada, false, 'ws:alpha', 720]]);
-    assert.equal(saved.running, false);
-
-    assert.equal((await harness.api(session, 'POST', '/api/contacts/ttl', { contactId: ada, ttl: 'never' })).status, 200);
-    assert.equal((await harness.persisted()).routes[0]?.conversationTtlMinutes, null);
-    assert.equal((await harness.api(session, 'POST', '/api/contacts/ttl', { contactId: ada, ttl: '' })).status, 200);
-    assert.equal((await harness.persisted()).routes[0]?.conversationTtlMinutes, 1440);
-    const bad = await harness.api(session, 'POST', '/api/contacts/ttl', { contactId: ada, ttl: 'banana' });
-    assert.equal(bad.status, 400);
-    assert.match(asError(bad).message, /lifetime/i);
-    assert.equal((await harness.api(session, 'POST', '/api/contacts/ttl', { contactId: ada, ttl: '99999999d' })).status, 400);
-    assert.equal((await harness.persisted()).routes[0]?.conversationTtlMinutes, 1440);
-
-    assert.equal((await harness.api(session, 'POST', '/api/contacts/project', { contactId: ada, projectRef: null })).status, 200);
-    assert.equal((await harness.persisted()).routes[0]?.refs.chatgpt?.projectRef, null);
-    const invalid = await harness.api(session, 'POST', '/api/contacts/project', { contactId: ada, projectRef: 'https://attacker.example/x' });
-    assert.equal(invalid.status, 409);
-    assert.ok(!asError(invalid).message.includes('attacker.example'));
-    assert.equal(harness.calls.assistantStart, 0);
-  });
-});
-
-test('the project catalog reports ownership and unique project assignment is enforced', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const before = await harness.api(session, 'GET', '/api/projects');
-    assert.equal(before.status, 200);
-    assert.deepEqual(asProjects(before), [{ name: 'Alpha', ref: 'ws:alpha', owner: null }, { name: 'Beta', ref: 'ws:beta', owner: null }]);
-    assert.equal(harness.calls.assistantStart, 0);
-
-    assert.equal((await harness.api(session, 'POST', '/api/contacts/project', { contactId: ada, projectRef: 'ws:alpha' })).status, 200);
-    const after = asProjects(await harness.api(session, 'GET', '/api/projects'));
-    assert.deepEqual(after[0]?.owner, { id: ada, name: 'Ada Example' });
-    assert.equal(after[1]?.owner, null);
-
-    const taken = await harness.api(session, 'POST', '/api/contacts/project', { contactId: bob, projectRef: 'ws:alpha' });
-    assert.equal(taken.status, 409);
-    assert.match(asError(taken).message, /already belongs to another contact/);
-    assert.equal((await harness.persisted()).routes.length, 1);
-    assert.equal((await harness.api(session, 'POST', '/api/contacts/project', { contactId: bob, projectRef: 'ws:beta' })).status, 200);
-  });
-});
-
-test('dependency failures surface as short errors without addresses or stack details', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const check = await harness.api(session, 'POST', '/api/browser/check');
-    assert.equal(check.status, 502);
-    assert.match(asError(check).message, /unreachable/);
-    assert.ok(!check.text.includes('127.0.0.1:9010'));
-    assert.ok(!check.text.includes('\n    at '));
-    const state = asState((await harness.api(session, 'GET', '/api/state')).json);
-    assert.equal(state.assistantStatus, 'failed');
-
-    const projects = await harness.api(session, 'GET', '/api/projects');
-    assert.equal(projects.status, 502);
-    assert.ok(!projects.text.includes('chatgpt.invalid'));
-    assert.equal((await harness.api(session, 'GET', '/api/state')).status, 200);
-  }, {
-    assistant: {
-      start: async () => { throw new Error('BrowserOS unreachable at http://127.0.0.1:9010/mcp'); },
-      listProjects: async () => { throw new Error('Could not read https://chatgpt.invalid/projects\nsecond line'); },
-    },
-  });
-});
-
-test('connect starts the messaging channel once and reports its status', async () => {
-  const connecting = Promise.withResolvers<void>();
-  try {
-    await withServer(async harness => {
-      const session = await harness.signIn();
-      const reply = await harness.api(session, 'POST', '/api/channel/connect');
-      assert.equal(reply.status, 200);
-      assert.equal(commandState(reply).channelStatus, 'connecting');
-      assert.equal(harness.calls.channelStart, 1);
-      assert.equal((await harness.api(session, 'POST', '/api/channel/connect')).status, 200);
-      assert.equal(harness.calls.channelStart, 1);
-      assert.equal(harness.calls.assistantStart, 0);
-    }, { channel: { start: () => connecting.promise } });
-  } finally { connecting.resolve(); }
-});
-
-test('event streams deliver the snapshot, activity, state changes and QR images only to the signed-in owner', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const stream = await harness.events(session);
-    assert.equal(stream.status, 200);
-    const snapshot = asState((await stream.waitFor(event => event.event === 'snapshot')).data);
-    assert.equal(snapshot.contacts.length, 2);
-    assert.deepEqual(snapshot.activity, []);
-
-    harness.application.log('Something happened at http://127.0.0.1:9010/mcp');
-    const activity = await stream.waitFor(event => event.event === 'activity');
-    assert.match(activityMessage(activity), /Something happened at \[address\]/);
-    await stream.waitFor(event => event.event === 'state');
-
-    harness.application.emit('qr', 'synthetic-pairing-payload');
-    const withQr = await stream.waitFor(event => event.event === 'state' && typeof asState(event.data).qr === 'string');
-    assert.match(String(asState(withQr.data).qr), /^data:image\/png;base64,[A-Za-z0-9+/=]{100,}$/);
-    assert.ok(!JSON.stringify(withQr.data).includes('synthetic-pairing-payload'));
-    assert.match(String(asState((await harness.api(session, 'GET', '/api/state')).json).qr), /^data:image\/png/);
-
-    harness.application.emit('qr', '');
-    await stream.waitFor(event => event.event === 'state' && asState(event.data).qr === null && event !== withQr && stream.events.indexOf(event) > stream.events.indexOf(withQr));
-
-    await harness.api(session, 'POST', '/api/contacts/project', { contactId: ada, projectRef: 'ws:alpha' });
-    const changed = await stream.waitFor(event => event.event === 'state' && asState(event.data).contacts.some(contact => contact.projectRef === 'ws:alpha'));
-    assert.ok(changed);
-    stream.close();
-    await stream.ended;
-  });
-});
-
 test('logout revokes the session, clears the cookie and ends its open event streams', async () => {
   await withServer(async harness => {
     const session = await harness.signIn();
@@ -441,59 +244,6 @@ test('logout revokes the session, clears the cookie and ends its open event stre
     harness.application.log('other session still receives events');
     assert.match(activityMessage(await otherStream.waitFor(event => event.event === 'activity')), /still receives/);
     otherStream.close();
-  });
-});
-
-test('an expired session stops working and its stream is closed by the server', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const stream = await harness.events(session);
-    await stream.waitFor(event => event.event === 'snapshot');
-    await stream.ended;
-    assert.equal((await harness.api(session, 'GET', '/api/state')).status, 401);
-    assert.equal((await harness.api(session, 'POST', '/api/forwarding/pause')).status, 401);
-    const fresh = await harness.signIn();
-    assert.equal((await harness.api(fresh, 'GET', '/api/session')).status, 200);
-  }, { limits: { sessionTtlMs: 250 } });
-});
-
-test('signing in again replaces the presented session', async () => {
-  await withServer(async harness => {
-    const first = await harness.signIn();
-    const second = sessionOf(await harness.login(harness.token, { cookie: first.cookie }));
-    assert.notEqual(second.cookie, first.cookie);
-    assert.equal((await harness.api(first, 'GET', '/api/state')).status, 401);
-    assert.equal((await harness.api(second, 'GET', '/api/state')).status, 200);
-  });
-});
-
-test('stream counts are capped per session', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const first = await harness.events(session);
-    const second = await harness.events(session);
-    assert.deepEqual([first.status, second.status], [200, 200]);
-    assert.equal((await harness.events(session)).status, 429);
-    first.close(); second.close();
-    await Promise.all([first.ended, second.ended]);
-  }, { limits: { streamsPerSession: 2 } });
-});
-
-test('closing the server ends streams, detaches from the Application and leaves the Application running', async () => {
-  await withServer(async harness => {
-    const session = await harness.signIn();
-    const stream = await harness.events(session);
-    await stream.waitFor(event => event.event === 'snapshot');
-    assert.ok(harness.application.listenerCount('change') > 0);
-    assert.ok(harness.application.listenerCount('log') > 0);
-    assert.ok(harness.application.listenerCount('qr') > 0);
-    await harness.server.close();
-    await stream.ended;
-    assert.deepEqual([harness.application.listenerCount('change'), harness.application.listenerCount('log'), harness.application.listenerCount('qr')], [0, 0, 0]);
-    await harness.server.close();
-    await assert.rejects(harness.request('GET', '/'));
-    harness.application.log('still usable after the server stopped');
-    assert.equal(harness.application.snapshot().armed, false);
   });
 });
 

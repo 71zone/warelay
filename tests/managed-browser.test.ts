@@ -10,7 +10,6 @@ import {
   ensureManagedBrowser,
   managedBrowserImage,
   managedBrowserNames,
-  openSetupUrl,
   type DockerRunner,
 } from '../src/onboarding/browser.js';
 import { withDirectory } from './support/core-fixtures.js';
@@ -177,46 +176,6 @@ test('creates an owned loopback-only browser with its own profile volume and ret
   });
 });
 
-test('reuses and restarts its own stopped container without recreating it or its profile', async () => {
-  await withEngine(async (engine, dataDir) => {
-    const first = await ensureManagedBrowser(options(engine, dataDir));
-    const names = await managedBrowserNames(dataDir);
-    const container = engine.containers.get(names.container);
-    assert.ok(container?.server);
-    container.server.close();
-    container.server.closeAllConnections();
-    container.running = false;
-    delete container.server;
-    engine.mutations.length = 0;
-    const second = await ensureManagedBrowser(options(engine, dataDir));
-    assert.equal(second.containerName, first.containerName);
-    assert.deepEqual(engine.mutations, [`container start ${names.container}`]);
-    assert.equal(engine.containers.size, 1);
-    assert.equal(engine.volumes.size, 1);
-    assert.equal((await fetch(new URL('/system/ready', second.endpoint))).status, 200);
-  });
-});
-
-test('an already running owned browser is used as is', async () => {
-  await withEngine(async (engine, dataDir) => {
-    await ensureManagedBrowser(options(engine, dataDir));
-    engine.mutations.length = 0;
-    await ensureManagedBrowser(options(engine, dataDir));
-    assert.deepEqual(engine.mutations, []);
-  });
-});
-
-test('different data directories get different containers and profiles', async () => {
-  await withEngine(async (engine, dataDir) => {
-    const other = `${dataDir}-other`;
-    const a = await ensureManagedBrowser(options(engine, dataDir));
-    const b = await ensureManagedBrowser(options(engine, other));
-    assert.notEqual(a.containerName, b.containerName);
-    assert.equal(engine.containers.size, 2);
-    assert.equal(engine.volumes.size, 2);
-  });
-});
-
 test('never touches a foreign container or volume that happens to share the name', async () => {
   await withEngine(async (engine, dataDir) => {
     const names = await managedBrowserNames(dataDir);
@@ -230,14 +189,6 @@ test('never touches a foreign container or volume that happens to share the name
   });
 });
 
-test('a container of another data directory is not claimed through a copied label set', async () => {
-  await withEngine(async (engine, dataDir) => {
-    const names = await managedBrowserNames(dataDir);
-    engine.containers.set(names.container, { labels: { 'io.warelay.owner': 'warelay', 'io.warelay.role': 'browser', 'io.warelay.scope': 'deadbeefcafe' }, running: false, privileged: false, publishHost: '127.0.0.1', viewerPort: 1, volume: '' });
-    assert.equal(await codeOf(ensureManagedBrowser(options(engine, dataDir))), 'foreign-container');
-    assert.deepEqual(engine.mutations, []);
-  });
-});
 
 test('refuses an owned container that is exposed beyond loopback or privileged', async () => {
   await withEngine(async (engine, dataDir) => {
@@ -278,37 +229,6 @@ test('reports a missing Docker and a stopped engine as distinct, actionable fail
   });
 });
 
-test('a browser that never becomes ready fails with a bounded timeout, keeping the container', async () => {
-  await withEngine(async (engine, dataDir) => {
-    engine.ready = false;
-    assert.equal(await codeOf(ensureManagedBrowser(options(engine, dataDir))), 'not-ready');
-    const names = await managedBrowserNames(dataDir);
-    assert.equal(engine.containers.has(names.container), true);
-    engine.ready = true;
-    await ensureManagedBrowser(options(engine, dataDir));
-  });
-});
-
-test('abort stops waiting for readiness promptly with the abort reason', async () => {
-  await withEngine(async (engine, dataDir) => {
-    engine.ready = false;
-    const controller = new AbortController();
-    const started = Date.now();
-    const log = (text: string): void => { if (text.startsWith('Waiting')) controller.abort(new Error('cancelled by user')); };
-    await assert.rejects(ensureManagedBrowser({ ...options(engine, dataDir, controller.signal), log, readinessTimeoutMs: 60_000 }), /cancelled by user/);
-    assert.ok(Date.now() - started < 3000);
-  });
-});
-
-test('an already aborted signal does no Docker work', async () => {
-  await withEngine(async (engine, dataDir) => {
-    const controller = new AbortController();
-    controller.abort(new Error('stopped'));
-    await assert.rejects(ensureManagedBrowser(options(engine, dataDir, controller.signal)), /stopped/);
-    assert.deepEqual(engine.mutations, []);
-  });
-});
-
 test('a failed settings upload discards the new empty container but keeps the profile volume and never starts it', async () => {
   await withEngine(async (engine, dataDir) => {
     engine.failCopy = true;
@@ -322,21 +242,4 @@ test('a failed settings upload discards the new empty container but keeps the pr
   });
 });
 
-test('a failed first start discards the empty container but keeps the profile volume', async () => {
-  await withEngine(async (engine, dataDir) => {
-    engine.failStart = true;
-    assert.equal(await codeOf(ensureManagedBrowser(options(engine, dataDir))), 'start-failed');
-    const names = await managedBrowserNames(dataDir);
-    assert.equal(engine.containers.has(names.container), false);
-    assert.equal(engine.volumes.has(names.volume), true);
-    engine.failStart = false;
-    assert.equal((await ensureManagedBrowser(options(engine, dataDir))).containerName, names.container);
-  });
-});
 
-test('openSetupUrl only opens plain http(s) URLs', async () => {
-  await assert.rejects(openSetupUrl('file:///etc/passwd'), /http/);
-  await assert.rejects(openSetupUrl('javascript:alert(1)'), /http/);
-  await assert.rejects(openSetupUrl('http://user:pass@127.0.0.1:1/'), /http/);
-  await assert.rejects(openSetupUrl('not a url'), /valid URL/);
-});

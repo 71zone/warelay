@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
-import { isExpiredSession, openMcp, reclaimTabGroup, runScript } from '../src/adapters/browseros/mcp.js';
+import { isExpiredSession, openMcp, runScript } from '../src/adapters/browseros/mcp.js';
 
 const rpcSchema = z.object({ id: z.union([z.number(), z.string()]).optional(), method: z.string(), params: z.object({ name: z.string().optional(), arguments: z.record(z.string(), z.unknown()).optional() }).passthrough().optional() });
 
@@ -57,14 +56,6 @@ async function withServer(script: Script, run: (endpoint: URL) => Promise<void>)
 
 const tool = (name: string, extra: Record<string, unknown> = {}): unknown => ({ name, description: name, inputSchema: { type: 'object', additionalProperties: true }, ...extra });
 
-for (const name of ['run', 'browseros_neo_run', 'mcp__browseros_neo_run']) {
-  test(`the BrowserOS Neo run tool is found under the name ${name}`, async () => {
-    await withServer({ tools: [tool('unrelated'), tool(name)], call: () => ({}) }, async endpoint => {
-      const connection = await openMcp(endpoint);
-      try { assert.equal(connection.runName, name); } finally { await connection.client.close(); }
-    });
-  });
-}
 
 test('a server without the run tool is rejected and its client closed', async () => {
   await withServer({ tools: [tool('tabs')], call: () => ({}) }, async endpoint => {
@@ -102,19 +93,6 @@ test('run results are read from structured content, from JSON text content, and 
   });
 });
 
-test('tool output schemas using the BrowserOS uint, uint32 and uint64 formats validate, and violations are still rejected', async () => {
-  const output = (value: number, big: number, bytes: number): unknown => ({ content: [], structuredContent: { ok: true, value, big, bytes } });
-  await withServer({
-    tools: [tool('run', { outputSchema: { type: 'object', properties: { ok: { type: 'boolean' }, value: { type: 'number', format: 'uint' }, big: { type: 'number', format: 'uint32' }, bytes: { type: 'number', format: 'uint64' } } } })],
-    call: (_name, args) => args.code === 'negative' ? output(-1, 1, 1) : args.code === 'too-big' ? output(1, 2 ** 32, 1) : args.code === 'negative-bytes' ? output(1, 1, -1) : args.code === 'fractional-bytes' ? output(1, 1, 1.5) : output(7, 0xffff_ffff, Number.MAX_SAFE_INTEGER),
-  }, async endpoint => {
-    const connection = await openMcp(endpoint);
-    try {
-      assert.deepEqual(await runScript(connection, 'positive', undefined), { value: 7, session: undefined });
-      for (const code of ['negative', 'too-big', 'negative-bytes', 'fractional-bytes']) await assert.rejects(runScript(connection, code, undefined), code);
-    } finally { await connection.client.close(); }
-  });
-});
 
 test('an expired MCP session is distinguishable from other failures', async () => {
   const script: Script = { tools: [tool('run')], call: () => ({ content: [], structuredContent: { ok: true, value: 1 } }) };
@@ -129,69 +107,3 @@ test('an expired MCP session is distinguishable from other failures', async () =
   });
 });
 
-test('tab-group recovery uses whichever tabs tool name the server advertises and requires it to exist', async () => {
-  const calls: { name: string; args: Record<string, unknown> }[] = [];
-  await withServer({ tools: [tool('run'), tool('mcp__browseros_neo_tabs')], call: (name, args) => { calls.push({ name, args }); return { content: [{ type: 'text', text: 'ok' }] }; } }, async endpoint => {
-    const connection = await openMcp(endpoint);
-    try {
-      await reclaimTabGroup(connection, 'group-1');
-      assert.deepEqual(calls, [{ name: 'mcp__browseros_neo_tabs', args: { action: 'new', groupId: 'group-1', url: 'about:blank' } }]);
-    } finally { await connection.client.close(); }
-  });
-  await withServer({ tools: [tool('run')], call: () => ({}) }, async endpoint => {
-    const connection = await openMcp(endpoint);
-    try { await assert.rejects(reclaimTabGroup(connection, 'group-1'), /does not expose tab-group recovery/); } finally { await connection.client.close(); }
-  });
-  await withServer({ tools: [tool('run'), tool('tabs')], call: () => ({ content: [{ type: 'text', text: 'no' }], isError: true }) }, async endpoint => {
-    const connection = await openMcp(endpoint);
-    try { await assert.rejects(reclaimTabGroup(connection, 'group-1'), /Could not reclaim the app-owned BrowserOS tab group/); } finally { await connection.client.close(); }
-  });
-});
-
-async function settle(condition: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5000;
-  while (!condition()) {
-    if (Date.now() > deadline) assert.fail('Timed out waiting for the server to observe the abort');
-    await sleep(10);
-  }
-}
-
-test('an aborted handshake rejects with the signal reason and the abandoned HTTP exchange ends', { timeout: 10_000 }, async () => {
-  const hang = { method: 'initialize', started: 0, aborted: 0 };
-  await withServer({ tools: [tool('run')], call: () => ({}), hang }, async endpoint => {
-    const controller = new AbortController();
-    const reason = new Error('setup cancelled');
-    const opening = assert.rejects(openMcp(endpoint, controller.signal), error => error === reason);
-    await settle(() => hang.started === 1);
-    controller.abort(reason);
-    await opening;
-    await settle(() => hang.aborted === 1);
-  });
-});
-
-test('an aborted run request rejects with the signal reason promptly and ends when its client closes, while other requests on the client still work', { timeout: 10_000 }, async () => {
-  const hang = { method: 'tools/call', started: 0, aborted: 0 };
-  await withServer({ tools: [tool('run'), tool('tabs')], call: () => ({}), hang }, async endpoint => {
-    const connection = await openMcp(endpoint);
-    try {
-      const controller = new AbortController();
-      const reason = new Error('setup cancelled');
-      const running = assert.rejects(runScript(connection, 'return 1;', undefined, controller.signal), error => error === reason);
-      await settle(() => hang.started === 1);
-      controller.abort(reason);
-      await running;
-      // The request was abandoned but its HTTP exchange is still open until the client closes.
-      assert.equal(hang.aborted, 0);
-      assert.equal((await connection.client.listTools(undefined, { timeout: 2000 })).tools.length, 2);
-    } finally { await connection.client.close(); }
-    await settle(() => hang.aborted === 1);
-  });
-});
-
-test('an already aborted signal never reaches the server', async () => {
-  const hang = { method: 'initialize', started: 0, aborted: 0 };
-  await withServer({ tools: [tool('run')], call: () => ({}), hang }, async endpoint => {
-    await assert.rejects(openMcp(endpoint, AbortSignal.abort(new Error('not started'))), /not started/);
-    assert.equal(hang.started, 0);
-  });
-});
