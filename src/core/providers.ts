@@ -33,6 +33,8 @@ export function providerOption(options: Record<string, string> | undefined, id: 
 export const LEGACY_PROVIDER: ProviderId = 'chatgpt';
 /** How long a provider that failed without naming a reset time stays out of rotation. */
 export const DEFAULT_COOLDOWN_MS = 30 * 60_000;
+/** How long a provider stays out of rotation after it kept failing before accepting a prompt (tab, composer or BrowserOS problem, not a usage limit). */
+export const NOT_READY_COOLDOWN_MS = 3 * 60_000;
 export const DEFAULT_RETRIES_BEFORE_FALLBACK = 2;
 export const MAX_RETRIES_BEFORE_FALLBACK = 10;
 

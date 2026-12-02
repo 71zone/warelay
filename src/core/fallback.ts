@@ -4,7 +4,7 @@ import {
   type Assistant, type AssistantAdapter, type AssistantSettings, type Logger, type ProviderId,
 } from './contracts.js';
 import { handoffPrompt } from './handoff.js';
-import { DEFAULT_COOLDOWN_MS, providerName } from './providers.js';
+import { DEFAULT_COOLDOWN_MS, NOT_READY_COOLDOWN_MS, providerName } from './providers.js';
 
 /** What the router needs from persisted state: provider order, retries and the per-provider limited-until times. */
 export interface RouterPort {
@@ -124,8 +124,8 @@ export function createFallbackAssistant(options: RouterOptions): Assistant {
               await adapter.start().then(() => { started.add(adapter.id); }, () => undefined);
               continue;
             }
-            await port.markLimited(adapter.id, now() + DEFAULT_COOLDOWN_MS);
-            logger(`${name} still is not ready (${error.message}); using the next assistant for ${Math.round(DEFAULT_COOLDOWN_MS / 60_000)} minutes. Nothing was sent to ${name}.`);
+            await port.markLimited(adapter.id, now() + NOT_READY_COOLDOWN_MS);
+            logger(`${name} still is not ready (${error.message}); using the next assistant for ${Math.round(NOT_READY_COOLDOWN_MS / 60_000)} minutes. Nothing was sent to ${name}.`);
             break;
           }
         }

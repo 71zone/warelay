@@ -10,7 +10,7 @@ description: Panels, keys, prompts, the project picker and what pausing does in 
 
 ## Panels
 
-- **Status bar.** The last confirmed WhatsApp and BrowserOS connection states, whether forwarding is active, and the assistants in priority order. The one in use is green; an assistant that hit its usage limit shows `ChatGPT limited until 3:45 PM` until then.
+- **Status bar.** The last confirmed WhatsApp and BrowserOS connection states, whether forwarding is active, and the assistants in priority order. The one in use is green; an assistant that hit its usage limit, or kept failing before accepting a prompt, shows `ChatGPT paused until 3:45 PM` until then.
 - **Directory.** Saved contacts and known chats. Views `1`, `2` and `3` below switch what it lists.
 - **Sessions.** Each configured contact, whether it has a saved, new or expired conversation, whether it has a project on each enabled assistant (`ChatGPT ✓ Claude –`), and its lifetime.
 - **Details.** The selected contact's JID, project, conversation lifetime, expiry time, conversation URL and any failure.

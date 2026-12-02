@@ -218,7 +218,7 @@ export async function runTui(application: Application, options: { canRestart?: b
       const forwarding = data.armed ? '{green-fg}ACTIVE{/}' : '{yellow-fg}PAUSED{/}';
       const views = data.assistant.providerViews;
       const active = views.find(view => view.limitedUntil === null);
-      const order = views.map(view => view.limitedUntil === null ? (view === active ? `{green-fg}${clean(view.name)}{/}` : clean(view.name)) : `{yellow-fg}${clean(view.name)} limited until ${clockTime(view.limitedUntil)}{/}`).join(' → ');
+      const order = views.map(view => view.limitedUntil === null ? (view === active ? `{green-fg}${clean(view.name)}{/}` : clean(view.name)) : `{yellow-fg}${clean(view.name)} paused until ${clockTime(view.limitedUntil)}{/}`).join(' → ');
       status.setContent(`${clean(channelName)}: {bold}${clean(data.channelStatus)}{/bold}    Browser: {bold}${clean(data.assistantStatus)}{/bold}    Forwarding: ${forwarding}\nAssistant: ${order}${active ? '' : ' {red-fg}none available{/}'}`);
       renderHeader(); refreshDetails(); if (picker.isOpen()) picker.render(); screen.render();
     } finally { rendering = false; }
