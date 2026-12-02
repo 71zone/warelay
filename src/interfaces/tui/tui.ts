@@ -3,21 +3,11 @@ import type { Application } from '../../core/application.js';
 import type { Contact } from '../../core/contracts.js';
 import { formatConversationTtl, parseConversationTtl } from '../../core/duration.js';
 import { providerName } from '../../core/providers.js';
-import { DEFAULT_CONVERSATION_TTL_MINUTES, currentSlot } from '../../core/state.js';
-import type { Route } from '../../core/state.js';
+import { conversationLifecycle } from '../../core/state.js';
 import { createAssistantSettings } from './assistant-settings.js';
 import { createProjectPicker, type PickerHooks } from './project-picker.js';
 import { clean, errorMessage, renderQr } from './text.js';
 
-/** A contact's lifecycle for display: the project on the primary assistant (`order[0]`) and the saved conversation on the first assistant that holds one. */
-function lifecycle(route: Route | undefined, order: readonly string[]): { ttl: number | null; conversation: string | null; provider: string; startedAt: number | null; expiresAt: number | null; expired: boolean } {
-  const ttl = route ? route.conversationTtlMinutes : DEFAULT_CONVERSATION_TTL_MINUTES;
-  const held = route ? currentSlot(route, order) : null;
-  const conversation = held?.slot.conversationRef ?? null;
-  const startedAt = held?.slot.startedAt ?? null;
-  const expiresAt = conversation && ttl !== null && startedAt !== null ? startedAt + ttl * 60_000 : null;
-  return { ttl, conversation, provider: held?.provider ?? '', startedAt, expiresAt, expired: expiresAt !== null && Date.now() >= expiresAt };
-}
 const clockTime = (time: number): string => new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 /**
@@ -102,7 +92,7 @@ export async function runTui(application: Application, options: { canRestart?: b
     if (!contact) { application.log('Select a contact or saved session first, then press T.'); return; }
     const target = { id: contact.id, name: contact.name };
     const snapshot = application.snapshot();
-    const current = lifecycle(snapshot.routes.find(route => route.contactId === contact.id), snapshot.assistant.providers).ttl;
+    const current = conversationLifecycle(snapshot.routes.find(route => route.contactId === contact.id), snapshot.assistant.providers, Date.now()).ttlMinutes;
     const shownName = Array.from(clean(contact.name)).slice(0, 24).join('');
     showPrompt(`TTL for ${shownName}: 90m, 12h, 3d or never; empty = 24h.\nCounted from the first saved chat reference; new messages never extend it.\nA new chat starts on the next incoming message; no remote chat is deleted.`, formatConversationTtl(current), value => {
       try {
@@ -159,13 +149,13 @@ export async function runTui(application: Application, options: { canRestart?: b
     } else {
       const route = data.routes.find(item => item.contactId === contact.id);
       const chat = data.chats.find(item => item.id === contact.id);
-      const life = lifecycle(route, data.assistant.providers);
+      const life = conversationLifecycle(route, data.assistant.providers, Date.now());
       const state = route?.error ? '{red-fg}Paused after an error{/}' : route?.enabled ? '{green-fg}Enabled{/}' : '{yellow-fg}Not forwarding{/}';
       const projects = data.assistant.providers.map(id => `Project (${clean(providerName(id))}): ${application.projectRef(route, id) ? clean(application.projectRef(route, id) ?? '') : 'none · standalone chats'}`);
-      const ttl = `Lifetime: ${life.ttl === null ? 'never expires' : `${formatConversationTtl(life.ttl)} fixed from first chat reference`}`;
-      const expiry = !life.conversation ? 'Chat: new one starts on next message'
+      const ttl = `Lifetime: ${life.ttlMinutes === null ? 'never expires' : `${formatConversationTtl(life.ttlMinutes)} fixed from first chat reference`}`;
+      const expiry = !life.conversationRef ? 'Chat: new one starts on next message'
         : life.expired ? `{yellow-fg}Chat: expired ${clean(new Date(life.expiresAt ?? 0).toLocaleString())} · next message starts a new chat{/}`
-          : life.ttl === null ? 'Chat: saved · never expires'
+          : life.ttlMinutes === null ? 'Chat: saved · never expires'
             : life.expiresAt === null ? 'Chat: saved · start time unrecorded, no expiry yet'
               : `Chat: saved · expires ${clean(new Date(life.expiresAt).toLocaleString())}`;
       details.setContent([
@@ -174,7 +164,7 @@ export async function runTui(application: Application, options: { canRestart?: b
         `${state}${route?.enabled && !data.armed ? ' · globally paused' : ''}`,
         ...(route?.error ? [`{red-fg}${clean(route.error)}{/}`] : []),
         ...projects, ttl, expiry,
-        ...(life.conversation ? [`Chat (${clean(providerName(life.provider))}): ${clean(life.conversation)}`] : []),
+        ...(life.conversationRef ? [`Chat (${clean(providerName(life.provider))}): ${clean(life.conversationRef)}`] : []),
         ...(chat?.lastMessageAt ? [`Last activity: ${clean(new Date(chat.lastMessageAt * 1000).toLocaleString())}`] : []),
       ].join('\n'));
     }
@@ -210,9 +200,9 @@ export async function runTui(application: Application, options: { canRestart?: b
       directory.setLabel(` Directory · ${view} · ${rows.length} `);
       filterLabel.setContent(`{cyan-fg}1 All  2 Contacts  3 Recent chats{/}\n${query ? `Filter: ${clean(query)}` : '/ to search saved names or numbers'}`);
       routesList.setItems(data.routes.length ? data.routes.map(route => {
-        const life = lifecycle(route, data.assistant.providers);
-        const chatState = !life.conversation ? 'new chat' : life.expired ? 'expired' : 'saved chat';
-        return `${mark(route.contactId)} ${label({ id: route.contactId, name: route.name })}  ↔ ${chatState} · ${data.assistant.providers.map(id => `${clean(providerName(id))} ${application.projectRef(route, id) ? '✓' : '–'}`).join(' ')} · ${formatConversationTtl(life.ttl)}`;
+        const life = conversationLifecycle(route, data.assistant.providers, Date.now());
+        const chatState = !life.conversationRef ? 'new chat' : life.expired ? 'expired' : 'saved chat';
+        return `${mark(route.contactId)} ${label({ id: route.contactId, name: route.name })}  ↔ ${chatState} · ${data.assistant.providers.map(id => `${clean(providerName(id))} ${application.projectRef(route, id) ? '✓' : '–'}`).join(' ')} · ${formatConversationTtl(life.ttlMinutes)}`;
       }) : ['{gray-fg}No sessions. Select a contact and press Space.{/}']);
       routeIndex = Math.min(routeIndex, Math.max(0, data.routes.length - 1)); routesList.select(routeIndex);
       const forwarding = data.armed ? '{green-fg}ACTIVE{/}' : '{yellow-fg}PAUSED{/}';

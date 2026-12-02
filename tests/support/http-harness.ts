@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -6,7 +5,6 @@ import { readOrCreateOwnerToken } from '../../src/interfaces/http/auth.js';
 import { startHttpServer, type HttpLimits, type HttpServer } from '../../src/interfaces/http/server.js';
 import { Application } from '../../src/core/application.js';
 import type { AssistantAdapter, Contact, MessagingAdapter, RecentChat } from '../../src/core/contracts.js';
-import type { PersistedState } from '../../src/core/state.js';
 import type { ActivityEntry, StateView } from '../../src/interfaces/http/view.js';
 import { fakeAssistant, fakeChannel, loadState, opaqueReferences, providerNames, withDirectory } from './core-fixtures.js';
 

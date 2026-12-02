@@ -1,5 +1,6 @@
 import type { AssistantReferencePolicy } from '../../core/contracts.js';
 import type { Destination } from '../browseros/assistant.js';
+import { pathMatches, siteUrl } from '../browseros/urls.js';
 
 // ChatGPT's reference format is its canonical URL: a project ref is https://chatgpt.com/g/g-p-<32 hex>, a conversation ref is /c/<id> optionally scoped by that project.
 const origin = 'https://chatgpt.com';
@@ -8,14 +9,7 @@ const slugSegment = '(?:-[A-Za-z0-9_%.~-]*)?';
 const projectPath = new RegExp(`^/g/(${projectSegment})${slugSegment}(?:/project)?/?$`);
 const conversationPath = new RegExp(`^(?:/g/(${projectSegment})${slugSegment})?/c/([A-Za-z0-9-]+)$`);
 
-function chatgptUrl(value: string, label: string): URL {
-  const text = value.trim();
-  if (/[\s\u0000-\u001f\u007f]/.test(text)) throw new Error(`${label} must be a single https://chatgpt.com URL.`);
-  let url: URL;
-  try { url = new URL(text); } catch { throw new Error(`${label} must be an https://chatgpt.com URL.`); }
-  if (url.protocol !== 'https:' || url.hostname !== 'chatgpt.com' || url.port || url.username || url.password) throw new Error(`${label} must be an https://chatgpt.com URL without credentials.`);
-  return url;
-}
+const chatgptUrl = (value: string, label: string): URL => siteUrl(value, label, 'chatgpt.com');
 
 function projectIdOf(projectUrl: string): string {
   const match = projectPath.exec(new URL(projectUrl).pathname);
@@ -58,19 +52,10 @@ export function destinationPathPattern(destination: Destination): string {
 }
 
 /** True when `url` is the saved conversation, the project's new-chat landing, or the ChatGPT home, per `destination`. */
-export function isDestination(url: string, destination: Destination): boolean {
-  let parsed: URL;
-  try { parsed = new URL(url); } catch { return false; }
-  return parsed.origin === origin && new RegExp(destinationPathPattern(destination)).test(parsed.pathname);
-}
+export function isDestination(url: string, destination: Destination): boolean { return pathMatches(url, origin, new RegExp(destinationPathPattern(destination))); }
 
 /** True when `url` is a ChatGPT conversation page of any scope. */
-export function isConversationPage(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.origin === origin && conversationPath.test(parsed.pathname);
-  } catch { return false; }
-}
+export function isConversationPage(url: string): boolean { return pathMatches(url, origin, conversationPath); }
 
 /** Reference validation the core applies to persisted and user-supplied project and conversation references. */
 export const chatgptReferences: AssistantReferencePolicy = {

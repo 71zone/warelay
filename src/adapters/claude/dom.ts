@@ -1,4 +1,5 @@
 import { usageLimitSource } from '../../core/usage-limit.js';
+import { insideGuard, revealScript } from '../browseros/scripts.js';
 
 /**
  * Source of the pattern the page scripts use to recognise a Claude usage-limit notice: the shared English patterns, Claude's generic "limit reached" headlines
@@ -75,30 +76,7 @@ export const claudeInspectionScript = String.raw`(targetUserId) => {
  * Claude mounts only the rows around the viewport, so a tab that was just navigated can lack the turn being generated. Scrolling mounts rows, which changes
  * the scroll height, so it repeats until the height stops changing.
  */
-export const revealLatestTurnScript = String.raw`async (targetUserId) => {
-  const locate = () => {
-    ${locateTurn}
-    return { list, user };
-  };
-  const scrollerOf = (start) => {
-    for (let el = start; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-      const overflow = typeof getComputedStyle === 'function' ? getComputedStyle(el).overflowY : '';
-      if (/auto|scroll|overlay/.test(overflow) && el.scrollHeight > el.clientHeight + 1) return el;
-    }
-    return document.scrollingElement || document.documentElement;
-  };
-  let settled = -1;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const { list } = locate();
-    const scroller = scrollerOf(list === document ? document.body : list);
-    scroller.scrollTop = scroller.scrollHeight;
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const height = scroller.scrollHeight;
-    if (locate().user && height === settled) return { found: true };
-    settled = height;
-  }
-  return { found: !!locate().user };
-}`;
+export const revealLatestTurnScript = revealScript({ locate: locateTurn, vars: 'list, user', start: "list === document ? document.body : list", found: 'user' });
 
 /**
  * Page script that counts what the composer holds. Each attachment is a `[data-testid="file-thumbnail"]` tile in the composer's attachments row; a tile that is
@@ -122,7 +100,7 @@ export const settleScript = (page: string): string => `try{await ${page}.waitFor
 export const composerReady = `snapshot.refs.some(ref=>ref.role==='textbox')`;
 
 /** BrowserOS script prelude defining `inside(url)`: true while `url` is a Claude page whose pathname matches `pathPattern` (a pathname regex source from destinationPathPattern). */
-const insideGuard = (pathPattern: string): string => `const inside=(url)=>{const here=/^https:\\/\\/claude\\.ai(\\/[^?#]*)?(?:[?#].*)?$/.exec(url);return !!here&&new RegExp(${JSON.stringify(pathPattern)},'i').test(here[1]??'/');};`;
+const guard = (pathPattern: string): string => insideGuard('claude.ai', pathPattern, 'i');
 
 /**
  * BrowserOS script prelude defining `refOf(snapshot, testid, role)`: the snapshot ref of the `role` element carrying `data-testid`. Claude localizes every
@@ -136,7 +114,7 @@ const refPrelude = `const refOf=async(snapshot,testid,role)=>{const label=(await
  * `pathPattern` first, and returns once the input has the files; the upload itself continues in the page, so callers poll composerAttachmentsScript until it settles.
  */
 export function uploadScript(pageId: number, pathPattern: string, files: string[]): string {
-  return `${insideGuard(pathPattern)}const page=browser.page(${pageId}); const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Claude left the expected destination; nothing attached.'); const doc=await page.cdp('DOM.getDocument',JSON.stringify({depth:0})); const input=await page.cdp('DOM.querySelector',JSON.stringify({nodeId:doc.root.nodeId,selector:'input[data-testid="file-upload"]'})); if(!input.nodeId) throw new Error('Claude attachment input unavailable.'); await page.cdp('DOM.setFileInputFiles',JSON.stringify({nodeId:input.nodeId,files:${JSON.stringify(files)}})); return true;`;
+  return `${guard(pathPattern)}const page=browser.page(${pageId}); const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Claude left the expected destination; nothing attached.'); const doc=await page.cdp('DOM.getDocument',JSON.stringify({depth:0})); const input=await page.cdp('DOM.querySelector',JSON.stringify({nodeId:doc.root.nodeId,selector:'input[data-testid="file-upload"]'})); if(!input.nodeId) throw new Error('Claude attachment input unavailable.'); await page.cdp('DOM.setFileInputFiles',JSON.stringify({nodeId:input.nodeId,files:${JSON.stringify(files)}})); return true;`;
 }
 
 /**
@@ -147,5 +125,5 @@ export function uploadScript(pageId: number, pathPattern: string, files: string[
 export function submitScript(pageId: number, pathPattern: string, text: string, attachments: number): string {
   const fill = text ? `await page.fill(editor.ref,${JSON.stringify(text)}); ` : '';
   const staged = attachments > 0 ? `const held=(await page.evaluateInPage(${composerAttachmentsScript})).value; if(held.tiles!==${attachments}||held.uploading>0) throw new Error('Attachments are not ready in the composer; no prompt submitted.'); ` : '';
-  return `${insideGuard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Claude left the expected destination; no prompt submitted.'); const editor=await refOf(snap,'chat-input','textbox'); if(!editor) throw new Error('Claude composer unavailable; check login.'); ${fill}const filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('Claude left the expected destination; no prompt submitted.'); ${staged}const send=await refOf(filled,'chat-input-send','button'); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); if((await page.evaluateInPage(()=>!!document.querySelector('[data-testid="chat-input-send"]')?.disabled)).value) throw new Error('Send button disabled; no prompt submitted.'); await page.click(send.ref); return {url:(await page.snapshot({mode:'interactive'})).url};`;
+  return `${guard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Claude left the expected destination; no prompt submitted.'); const editor=await refOf(snap,'chat-input','textbox'); if(!editor) throw new Error('Claude composer unavailable; check login.'); ${fill}const filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('Claude left the expected destination; no prompt submitted.'); ${staged}const send=await refOf(filled,'chat-input-send','button'); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); if((await page.evaluateInPage(()=>!!document.querySelector('[data-testid="chat-input-send"]')?.disabled)).value) throw new Error('Send button disabled; no prompt submitted.'); await page.click(send.ref); return {url:(await page.snapshot({mode:'interactive'})).url};`;
 }

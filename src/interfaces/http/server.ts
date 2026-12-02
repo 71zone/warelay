@@ -209,7 +209,7 @@ export async function startHttpServer({ application, settings, limits: overrides
       { 'Set-Cookie': sessionCookie(origin, id, Math.floor(limits.sessionTtlMs / 1000)) });
   }
 
-  function openStream(request: IncomingMessage, response: ServerResponse, session: Session): void {
+  function openStream(response: ServerResponse, session: Session): void {
     if (session.streams.size >= limits.streamsPerSession || streams.size >= limits.maxStreams) throw new HttpError(429, 'too_many_streams', 'Too many open event streams.');
     response.writeHead(200, { ...PRIVATE_HEADERS, 'Content-Type': 'text/event-stream; charset=utf-8', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     const stream: Stream = {
@@ -273,7 +273,7 @@ export async function startHttpServer({ application, settings, limits: overrides
         return;
       }
       case '/api/state': get(); authorized(false); sendJson(response, 200, { ...state(), activity }); return;
-      case '/api/events': get(); openStream(request, response, authorized(false)); return;
+      case '/api/events': get(); openStream(response, authorized(false)); return;
       case '/api/projects': {
         get(); authorized(false);
         const provider = query.get('provider') ?? undefined;

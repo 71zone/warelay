@@ -74,7 +74,6 @@ const placeScript = String.raw`async ({ id, offset, height, top }) => {
 }`;
 
 const failure = z.object({ error: z.string() });
-const measured = z.union([failure, z.object({ width: z.number(), height: z.number(), cuts: z.array(z.number()), clipped: z.boolean(), viewportWidth: z.number(), viewportHeight: z.number() })]);
 const captured = z.union([failure, z.object({ images: z.array(z.string()) })]);
 
 /**

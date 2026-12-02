@@ -46,16 +46,3 @@ export function providerOfRef(ref: string): ProviderId | undefined {
   try { const { origin } = new URL(ref.trim()); return PROVIDERS.find(provider => provider.origin === origin)?.id; }
   catch { return undefined; }
 }
-
-/** Ordered, de-duplicated provider ids from user text such as "chatgpt, claude"; throws a readable error for an unknown or empty list. */
-export function parseProviderOrder(input: string): ProviderId[] {
-  const names = input.split(/[\s,>→]+/).map(part => part.trim().toLowerCase()).filter(Boolean);
-  const ids = names.map(name => {
-    const found = PROVIDERS.find(provider => provider.id === name || provider.name.toLowerCase() === name);
-    if (!found) throw new Error(`Unknown assistant "${name}". Choose from: ${PROVIDERS.map(provider => provider.id).join(', ')}.`);
-    return found.id;
-  });
-  const unique = [...new Set(ids)];
-  if (unique.length === 0) throw new Error(`Enter at least one assistant, first = primary, for example ${PROVIDERS.map(provider => provider.id).join(', ')}.`);
-  return unique;
-}

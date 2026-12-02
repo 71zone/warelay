@@ -88,8 +88,7 @@ export function createProjectPicker(screen: blessed.Widgets.Screen, application:
   function buildRows(s: State): Row[] {
     const all = application.snapshot().routes;
     const current = application.projectRef(all.find(route => route.contactId === s.target.id), provider);
-    const owners = new Map<string, string>();
-    for (const route of all) { const ref = application.projectRef(route, provider); if (ref && route.contactId !== s.target.id) owners.set(ref, plain(route.name) || route.contactId); }
+    const owners = application.projectOwners(provider, s.target.id);
     const entries: Array<{ name: string; ref: string; missing: boolean }> = s.phase === 'ready' ? s.catalog.map(project => ({ name: plain(project.name) || 'Untitled project', ref: project.ref, missing: false })) : [];
     if (current && !entries.some(entry => entry.ref === current)) entries.unshift({ name: 'Current project', ref: current, missing: s.phase === 'ready' });
     const groups = new Map<string, string[]>();
@@ -113,7 +112,8 @@ export function createProjectPicker(screen: blessed.Widgets.Screen, application:
     const tokens = s.query.toLowerCase().split(/\s+/).filter(Boolean);
     const projects: Row[] = [];
     for (const entry of entries) {
-      const owner = owners.get(entry.ref) ?? null;
+      const held = owners.get(entry.ref);
+      const owner = held ? plain(held.name) || held.id : null;
       const haystack = `${entry.name} ${entry.ref} ${owner ?? ''}`.toLowerCase();
       if (!tokens.every(token => haystack.includes(token))) continue;
       projects.push({ kind: 'project', key: entry.ref, name: entry.name, ref: entry.ref, current: entry.ref === current, missing: entry.missing, owner, suffix: suffixOf(entry) });

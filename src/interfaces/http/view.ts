@@ -1,6 +1,6 @@
 import type { Application } from '../../core/application.js';
 import { formatConversationTtl } from '../../core/duration.js';
-import { DEFAULT_CONVERSATION_TTL_MINUTES, currentSlot, slotOf } from '../../core/state.js';
+import { conversationLifecycle, slotOf } from '../../core/state.js';
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
@@ -62,11 +62,7 @@ export function buildState(application: Application, now = Date.now()): StateVie
   const contacts = snapshot.directory.map((contact): ContactView => {
     const route = routes.get(contact.id);
     const chat = chats.get(contact.id);
-    const ttlMinutes = route ? route.conversationTtlMinutes : DEFAULT_CONVERSATION_TTL_MINUTES;
-    const held = route ? currentSlot(route, order) : null;
-    const active = held?.slot.conversationRef != null;
-    const startedAt = held?.slot.startedAt ?? null;
-    const expiresAt = active && ttlMinutes !== null && startedAt !== null ? startedAt + ttlMinutes * 60_000 : null;
+    const { ttlMinutes, conversationRef, startedAt, expiresAt, expired } = conversationLifecycle(route, order, now);
     return {
       id: contact.id,
       name: visibleText(contact.name, 120) || contact.id,
@@ -77,7 +73,7 @@ export function buildState(application: Application, now = Date.now()): StateVie
       projectRefs: Object.fromEntries(order.map(id => [id, route ? slotOf(route, id).projectRef : null])),
       ttlMinutes,
       ttl: formatConversationTtl(ttlMinutes),
-      conversation: { active, startedAt, expiresAt, expired: expiresAt !== null && now >= expiresAt },
+      conversation: { active: conversationRef !== null, startedAt, expiresAt, expired },
       saved: saved.has(contact.id),
       lastMessageAt: chat?.lastMessageAt ?? null,
       unread: chat?.unread ?? 0,
@@ -101,10 +97,7 @@ export interface ProjectView { name: string; ref: string; owner: { id: string; n
 /** Catalog from the assistant plus the contact (if any) that already owns each project, so the picker can disable taken ones. */
 export async function buildProjects(application: Application, provider?: string): Promise<ProjectView[]> {
   const catalog = await application.listProjects(provider);
-  const owners = new Map<string, { id: string; name: string }>();
-  for (const route of application.snapshot().routes) {
-    const ref = application.projectRef(route, provider);
-    if (ref) owners.set(ref, { id: route.contactId, name: visibleText(route.name, 120) || route.contactId });
-  }
-  return catalog.map(project => ({ name: visibleText(project.name, 200) || 'Untitled project', ref: project.ref, owner: owners.get(project.ref) ?? null }));
+  const owners = application.projectOwners(provider);
+  const owner = (held?: { id: string; name: string }): ProjectView['owner'] => held ? { id: held.id, name: visibleText(held.name, 120) || held.id } : null;
+  return catalog.map(project => ({ name: visibleText(project.name, 200) || 'Untitled project', ref: project.ref, owner: owner(owners.get(project.ref)) }));
 }

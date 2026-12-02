@@ -1,5 +1,6 @@
 import type { AssistantReferencePolicy } from '../../core/contracts.js';
 import type { Destination } from '../browseros/assistant.js';
+import { pathMatches, siteUrl } from '../browseros/urls.js';
 
 // Gemini's reference format is its canonical URL with the Google account index in the path: a new chat is https://gemini.google.com/u/<N>/app and a
 // conversation is https://gemini.google.com/u/<N>/app/<id> (observed live: a 16-character hex id, assigned once the first reply starts streaming).
@@ -8,16 +9,8 @@ import type { Destination } from '../browseros/assistant.js';
 const origin = 'https://gemini.google.com';
 const accountPrefix = '/u/(\\d{1,2})';
 const conversationPath = new RegExp(`^${accountPrefix}/app/([A-Za-z0-9_-]{8,64})/?$`);
-const newChatPath = new RegExp(`^${accountPrefix}/app/?$`);
 
-function geminiUrl(value: string, label: string): URL {
-  const text = value.trim();
-  if (/[\s\u0000-\u001f\u007f]/.test(text)) throw new Error(`${label} must be a single https://gemini.google.com URL.`);
-  let url: URL;
-  try { url = new URL(text); } catch { throw new Error(`${label} must be an https://gemini.google.com URL.`); }
-  if (url.protocol !== 'https:' || url.hostname !== 'gemini.google.com' || url.port || url.username || url.password) throw new Error(`${label} must be an https://gemini.google.com URL without credentials.`);
-  return url;
-}
+const geminiUrl = (value: string, label: string): URL => siteUrl(value, label, 'gemini.google.com');
 
 /** The account index in a Gemini URL's /u/<N>/ path as a canonical decimal string, or null when the value is not a Gemini URL with one. */
 export function accountOf(value: string): string | null {
@@ -52,19 +45,10 @@ export function destinationPathPattern(destination: Destination, account: string
 }
 
 /** True when `url` is the saved conversation or the new-chat page, per `destination`, on account `account`. */
-export function isDestination(url: string, destination: Destination, account: string): boolean {
-  let parsed: URL;
-  try { parsed = new URL(url); } catch { return false; }
-  return parsed.origin === origin && new RegExp(destinationPathPattern(destination, account)).test(parsed.pathname);
-}
+export function isDestination(url: string, destination: Destination, account: string): boolean { return pathMatches(url, origin, new RegExp(destinationPathPattern(destination, account))); }
 
 /** True when `url` is a Gemini conversation page of any account. */
-export function isConversationPage(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.origin === origin && conversationPath.test(parsed.pathname);
-  } catch { return false; }
-}
+export function isConversationPage(url: string): boolean { return pathMatches(url, origin, conversationPath); }
 
 /**
  * The user-readable reason a prompt was not sent when the tab is not on a page of account `account`: Google opened another account or sent the tab to its

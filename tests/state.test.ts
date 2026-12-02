@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chatgptReferences } from '../src/adapters/chatgpt/references.js';
-import { createJsonStatePersistence } from '../src/adapters/storage/json-state.js';
 import { RoutingState, type PersistedState } from '../src/core/state.js';
 import { aliasPair, loadState, memoryPersistence, minute, opaqueReferences, projectA, projectB, withDirectory } from './support/core-fixtures.js';
 

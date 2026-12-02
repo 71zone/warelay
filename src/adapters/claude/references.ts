@@ -1,5 +1,6 @@
 import type { AssistantReferencePolicy } from '../../core/contracts.js';
 import type { Destination } from '../browseros/assistant.js';
+import { pathMatches, siteUrl } from '../browseros/urls.js';
 
 // Claude's reference format is its canonical URL: a project ref is https://claude.ai/project/<uuid>, a conversation ref is https://claude.ai/chat/<uuid>.
 // A chat inside a project lives at /chat/<uuid> like any other (observed live: the project page lists its chats as /chat/<uuid> links), so the URL carries
@@ -9,14 +10,7 @@ const uuid = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-
 const projectPath = new RegExp(`^/project/(${uuid})/?$`);
 const conversationPath = new RegExp(`^/chat/(${uuid})/?$`);
 
-function claudeUrl(value: string, label: string): URL {
-  const text = value.trim();
-  if (/[\s\u0000-\u001f\u007f]/.test(text)) throw new Error(`${label} must be a single https://claude.ai URL.`);
-  let url: URL;
-  try { url = new URL(text); } catch { throw new Error(`${label} must be an https://claude.ai URL.`); }
-  if (url.protocol !== 'https:' || url.hostname !== 'claude.ai' || url.port || url.username || url.password) throw new Error(`${label} must be an https://claude.ai URL without credentials.`);
-  return url;
-}
+const claudeUrl = (value: string, label: string): URL => siteUrl(value, label, 'claude.ai');
 
 /** Canonicalizes a Claude project URL to https://claude.ai/project/<uuid>; throws on anything else. */
 export function normalizeProjectUrl(value: string): string {
@@ -47,19 +41,10 @@ export function destinationPathPattern(destination: Destination): string {
 }
 
 /** True when `url` is the saved conversation, the project page, or Claude's new-chat page, per `destination`. */
-export function isDestination(url: string, destination: Destination): boolean {
-  let parsed: URL;
-  try { parsed = new URL(url); } catch { return false; }
-  return parsed.origin === origin && new RegExp(destinationPathPattern(destination), 'i').test(parsed.pathname);
-}
+export function isDestination(url: string, destination: Destination): boolean { return pathMatches(url, origin, new RegExp(destinationPathPattern(destination), 'i')); }
 
 /** True when `url` is a Claude conversation page. */
-export function isConversationPage(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.origin === origin && conversationPath.test(parsed.pathname);
-  } catch { return false; }
-}
+export function isConversationPage(url: string): boolean { return pathMatches(url, origin, conversationPath); }
 
 /** Reference validation the core applies to persisted and user-supplied project and conversation references. */
 export const claudeReferences: AssistantReferencePolicy = {

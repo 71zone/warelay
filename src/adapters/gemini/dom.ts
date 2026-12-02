@@ -1,4 +1,5 @@
 import { usageLimitSource } from '../../core/usage-limit.js';
+import { insideGuard, revealScript } from '../browseros/scripts.js';
 
 /**
  * Page-script prelude shared by the inspection, extraction and reveal scripts: finds the newest turn, or the turn of `targetUserId`, and binds `turns`, `turn`
@@ -79,30 +80,7 @@ export const geminiInspectionScript = String.raw`(targetUserId) => {
  * Page script (async) that scrolls the conversation to its end until the newest turn, or the turn of `targetUserId`, is mounted, and returns `{ found }`.
  * Gemini mounts the newest turns first and loads older ones upward, so this is a cheap safety net: it repeats until the scroll height stops changing.
  */
-export const revealLatestTurnScript = String.raw`async (targetUserId) => {
-  const locate = () => {
-    ${locateTurn}
-    return { turns, turn };
-  };
-  const scrollerOf = (start) => {
-    for (let el = start; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-      const overflow = typeof getComputedStyle === 'function' ? getComputedStyle(el).overflowY : '';
-      if (/auto|scroll|overlay/.test(overflow) && el.scrollHeight > el.clientHeight + 1) return el;
-    }
-    return document.scrollingElement || document.documentElement;
-  };
-  let settled = -1;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const { turns } = locate();
-    const scroller = scrollerOf(turns.at(-1) || document.body);
-    scroller.scrollTop = scroller.scrollHeight;
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const height = scroller.scrollHeight;
-    if (locate().turn && height === settled) return { found: true };
-    settled = height;
-  }
-  return { found: !!locate().turn };
-}`;
+export const revealLatestTurnScript = revealScript({ locate: locateTurn, vars: 'turns, turn', start: "turns.at(-1) || document.body", found: 'turn' });
 
 /**
  * Page script that counts what the composer holds. Each attachment is an `uploader-file-preview` tile; a tile that is still uploading contains a progress
@@ -137,7 +115,7 @@ export const settleScript = (page: string): string => `try{await ${page}.waitFor
 export const composerReady = `snapshot.refs.some(ref=>ref.role==='textbox')`;
 
 /** BrowserOS script prelude defining `inside(url)`: true while `url` is a Gemini page whose pathname matches `pathPattern` (a pathname regex source from destinationPathPattern). */
-const insideGuard = (pathPattern: string): string => `const inside=(url)=>{const here=/^https:\\/\\/gemini\\.google\\.com(\\/[^?#]*)?(?:[?#].*)?$/.exec(url);return !!here&&new RegExp(${JSON.stringify(pathPattern)}).test(here[1]??'/');};`;
+const guard = (pathPattern: string): string => insideGuard('gemini.google.com', pathPattern);
 
 /**
  * BrowserOS script prelude defining `refOf(snapshot, selector, role)`: the snapshot ref of the `role` element matching the CSS `selector`. Gemini localizes every
@@ -154,7 +132,7 @@ const UPLOAD_ITEM = '[data-test-id="local-images-files-uploader-button"]';
  */
 export function uploadScript(pageId: number, pathPattern: string, files: string[]): string {
   const stay = `if(!inside(snap.url)) throw new Error('Gemini left the expected destination; nothing attached.');`;
-  return `${insideGuard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}let snap=await page.snapshot({mode:'interactive'}); ${stay} const add=await refOf(snap,'input-area-v2 button[aria-haspopup="menu"]','button'); if(!add) throw new Error('Gemini attachment button unavailable.'); await page.click(add.ref); await page.waitForSelector(${JSON.stringify(UPLOAD_ITEM)},{timeout:5000}); snap=await page.snapshot({mode:'interactive'}); ${stay} const item=await refOf(snap,${JSON.stringify(UPLOAD_ITEM)},'menuitem'); if(!item) throw new Error('Gemini upload option unavailable.'); const chooser=await page.click(item.ref); if(!chooser||!chooser.fileChooserOpen) throw new Error('Gemini did not open its file picker.'); await page.upload(null,${JSON.stringify(files)}); return true;`;
+  return `${guard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}let snap=await page.snapshot({mode:'interactive'}); ${stay} const add=await refOf(snap,'input-area-v2 button[aria-haspopup="menu"]','button'); if(!add) throw new Error('Gemini attachment button unavailable.'); await page.click(add.ref); await page.waitForSelector(${JSON.stringify(UPLOAD_ITEM)},{timeout:5000}); snap=await page.snapshot({mode:'interactive'}); ${stay} const item=await refOf(snap,${JSON.stringify(UPLOAD_ITEM)},'menuitem'); if(!item) throw new Error('Gemini upload option unavailable.'); const chooser=await page.click(item.ref); if(!chooser||!chooser.fileChooserOpen) throw new Error('Gemini did not open its file picker.'); await page.upload(null,${JSON.stringify(files)}); return true;`;
 }
 
 /**
@@ -167,5 +145,5 @@ export function submitScript(pageId: number, pathPattern: string, text: string, 
   const fill = text ? `await page.fill(editor.ref,${JSON.stringify(text)}); ` : '';
   const staged = attachments > 0 ? `const held=(await page.evaluateInPage(${composerAttachmentsScript})).value; if(held.tiles!==${attachments}||held.uploading>0) throw new Error('Attachments are not ready in the composer; no prompt submitted.'); ` : '';
   const sendState = `(await page.evaluateInPage(()=>{const send=document.querySelector('input-area-v2 .send-button');const button=send&&send.querySelector('button');return {stopping:!!send&&send.classList.contains('stop'),disabled:!button||button.getAttribute('aria-disabled')==='true'||button.disabled};})).value`;
-  return `${insideGuard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Gemini left the expected destination; no prompt submitted.'); const editor=await refOf(snap,'input-area-v2 [role="textbox"]','textbox'); if(!editor) throw new Error('Gemini composer unavailable; check login.'); ${fill}const filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('Gemini left the expected destination; no prompt submitted.'); ${staged}const send=await refOf(filled,'input-area-v2 .send-button button','button'); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); const state=${sendState}; if(state.stopping) throw new Error('Gemini is still generating a reply; no prompt submitted.'); if(state.disabled) throw new Error('Send button disabled; no prompt submitted.'); await page.click(send.ref); return {url:(await page.snapshot({mode:'interactive'})).url};`;
+  return `${guard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Gemini left the expected destination; no prompt submitted.'); const editor=await refOf(snap,'input-area-v2 [role="textbox"]','textbox'); if(!editor) throw new Error('Gemini composer unavailable; check login.'); ${fill}const filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('Gemini left the expected destination; no prompt submitted.'); ${staged}const send=await refOf(filled,'input-area-v2 .send-button button','button'); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); const state=${sendState}; if(state.stopping) throw new Error('Gemini is still generating a reply; no prompt submitted.'); if(state.disabled) throw new Error('Send button disabled; no prompt submitted.'); await page.click(send.ref); return {url:(await page.snapshot({mode:'interactive'})).url};`;
 }

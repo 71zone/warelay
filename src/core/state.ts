@@ -91,6 +91,15 @@ export function currentSlot(route: Pick<Route, 'refs'>, order: readonly Provider
   const provider = order.find(id => slotOf(route, id).conversationRef !== null) ?? order[0] ?? '';
   return { provider, slot: slotOf(route, provider) };
 }
+/** A contact's saved conversation for display: the one on the first assistant that holds one, and when it expires under the contact's lifetime. */
+export function conversationLifecycle(route: Route | undefined, order: readonly ProviderId[], now: number): { ttlMinutes: number | null; conversationRef: string | null; provider: ProviderId; startedAt: number | null; expiresAt: number | null; expired: boolean } {
+  const ttlMinutes = route ? route.conversationTtlMinutes : DEFAULT_CONVERSATION_TTL_MINUTES;
+  const held = route ? currentSlot(route, order) : null;
+  const conversationRef = held?.slot.conversationRef ?? null;
+  const startedAt = held?.slot.startedAt ?? null;
+  const expiresAt = conversationRef && ttlMinutes !== null && startedAt !== null ? startedAt + ttlMinutes * 60_000 : null;
+  return { ttlMinutes, conversationRef, provider: held?.provider ?? '', startedAt, expiresAt, expired: expiresAt !== null && now >= expiresAt };
+}
 const defaultSettings = (): AssistantSettings => ({ providers: [LEGACY_PROVIDER], retriesBeforeFallback: DEFAULT_RETRIES_BEFORE_FALLBACK, options: {} });
 
 function describe(error: z.ZodError): string {

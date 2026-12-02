@@ -165,7 +165,6 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
     async reply(input): Promise<{ conversationRef: string; text: string; blocks?: ReplyBlock[] }> {
       if (working) throw new Error('Browser adapter is already processing a message.');
       working = true;
-      let reconnected = false;
       let submitted = false;
       let acknowledged = false;
       let submittedUserId: string | null = null;
@@ -221,7 +220,7 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
           try { before = await submit(); }
           catch (error) {
             if (!isExpiredSession(error) || submitted) throw error;
-            reconnected = true; await browser.reconnect(target); before = await submit();
+            await browser.reconnect(target); before = await submit();
           }
         } catch (error) {
           // Files staged in the composer would ride along with whatever is sent from this page next, so a failure before submission discards the page state.

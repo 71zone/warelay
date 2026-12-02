@@ -1,4 +1,5 @@
 import { usageLimitSource } from '../../core/usage-limit.js';
+import { insideGuard, revealScript } from '../browseros/scripts.js';
 
 /** Accessible name of ChatGPT's message composer textbox, on the home page and on a project's new-chat landing. */
 export const composerName = /Ask|Message|ChatGPT|New chat in/i;
@@ -73,30 +74,7 @@ export const chatgptInspectionScript = String.raw`(targetUserId) => {
  * turn being generated is mounted while it streams but is dropped from the page the moment it completes: inspection then finds no turn, never sees it
  * complete and the reply is lost. Scrolling mounts turns, which changes the scroll height, so it repeats until the height stops changing.
  */
-export const revealLatestTurnScript = String.raw`async (targetUserId) => {
-  const locate = () => {
-    ${locateAssistant}
-    return { main, user };
-  };
-  const scrollerOf = (start) => {
-    for (let el = start; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-      const overflow = typeof getComputedStyle === 'function' ? getComputedStyle(el).overflowY : '';
-      if (/auto|scroll|overlay/.test(overflow) && el.scrollHeight > el.clientHeight + 1) return el;
-    }
-    return document.scrollingElement || document.documentElement;
-  };
-  let settled = -1;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const { main } = locate();
-    const scroller = scrollerOf(main.querySelector('[data-content-search-turn-key]') || main);
-    scroller.scrollTop = scroller.scrollHeight;
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const height = scroller.scrollHeight;
-    if (locate().user && height === settled) return { found: true };
-    settled = height;
-  }
-  return { found: !!locate().user };
-}`;
+export const revealLatestTurnScript = revealScript({ locate: locateAssistant, vars: 'main, user', start: "main.querySelector('[data-content-search-turn-key]') || main", found: 'user' });
 
 /**
  * Page script that counts what the composer currently holds. Each attachment is a tile ([role="button"]) inside [data-composer-attachments]; a tile that is
@@ -119,7 +97,7 @@ export const settleScript = (page: string, url: string): string => /^https:\/\/c
 export const composerReady = `snapshot.refs.some(ref=>ref.role==='textbox'&&${composerName}.test(ref.name))`;
 
 /** BrowserOS script prelude defining `inside(url)`: true while `url` is a ChatGPT page whose pathname matches `pathPattern` (a pathname regex source from destinationPathPattern). */
-const insideGuard = (pathPattern: string): string => `const inside=(url)=>{const here=/^https:\\/\\/chatgpt\\.com(\\/[^?#]*)?(?:[?#].*)?$/.exec(url);return !!here&&new RegExp(${JSON.stringify(pathPattern)}).test(here[1]??'/');};`;
+const guard = (pathPattern: string): string => insideGuard('chatgpt.com', pathPattern);
 
 /**
  * BrowserOS script that adds local files to the composer through ChatGPT's own "Add photos & files" menu (the agent tab intercepts the native picker),
@@ -128,7 +106,7 @@ const insideGuard = (pathPattern: string): string => `const inside=(url)=>{const
  */
 export function uploadScript(pageId: number, pathPattern: string, files: string[]): string {
   const stay = `if(!inside(snap.url)) throw new Error('ChatGPT left the expected destination; nothing attached.');`;
-  return `${insideGuard(pathPattern)}const page=browser.page(${pageId}); let snap=await page.snapshot({mode:'interactive'}); ${stay} const add=snap.refs.find(ref=>ref.role==='button' && /^Add files and more$/i.test(ref.name)); if(!add) throw new Error('ChatGPT attachment button unavailable.'); await page.click(add.ref); snap=await page.snapshot({mode:'interactive'}); ${stay} const item=snap.refs.find(ref=>ref.role==='button' && /^Add photos & files/i.test(ref.name)); if(!item) throw new Error('ChatGPT upload option unavailable.'); const chooser=await page.click(item.ref); if(!chooser||!chooser.fileChooserOpen) throw new Error('ChatGPT did not open its file picker.'); await page.upload(null,${JSON.stringify(files)}); return true;`;
+  return `${guard(pathPattern)}const page=browser.page(${pageId}); let snap=await page.snapshot({mode:'interactive'}); ${stay} const add=snap.refs.find(ref=>ref.role==='button' && /^Add files and more$/i.test(ref.name)); if(!add) throw new Error('ChatGPT attachment button unavailable.'); await page.click(add.ref); snap=await page.snapshot({mode:'interactive'}); ${stay} const item=snap.refs.find(ref=>ref.role==='button' && /^Add photos & files/i.test(ref.name)); if(!item) throw new Error('ChatGPT upload option unavailable.'); const chooser=await page.click(item.ref); if(!chooser||!chooser.fileChooserOpen) throw new Error('ChatGPT did not open its file picker.'); await page.upload(null,${JSON.stringify(files)}); return true;`;
 }
 
 /**
@@ -139,5 +117,5 @@ export function uploadScript(pageId: number, pathPattern: string, files: string[
 export function submitScript(pageId: number, pathPattern: string, text: string, attachments: number): string {
   const fill = text ? `await page.fill(editor.ref,${JSON.stringify(text)}); ` : '';
   const staged = attachments > 0 ? `const held=(await page.evaluateInPage(${composerAttachmentsScript})).value; if(held.tiles!==${attachments}||held.uploading>0) throw new Error('Attachments are not ready in the composer; no prompt submitted.'); ` : '';
-  return `${insideGuard(pathPattern)}const page=browser.page(${pageId}); const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); const editor=snap.refs.find(ref=>ref.role==='textbox' && ${composerName}.test(ref.name)); if(!editor) throw new Error('ChatGPT composer unavailable; check login.'); ${fill}const filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); ${staged}const send=filled.refs.find(ref=>ref.role==='button' && /^(Send|Send message|Send prompt)$/i.test(ref.name)); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); await page.click(send.ref); return {url:(await page.snapshot({mode:'interactive'})).url};`;
+  return `${guard(pathPattern)}const page=browser.page(${pageId}); const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); const editor=snap.refs.find(ref=>ref.role==='textbox' && ${composerName}.test(ref.name)); if(!editor) throw new Error('ChatGPT composer unavailable; check login.'); ${fill}const filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); ${staged}const send=filled.refs.find(ref=>ref.role==='button' && /^(Send|Send message|Send prompt)$/i.test(ref.name)); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); await page.click(send.ref); return {url:(await page.snapshot({mode:'interactive'})).url};`;
 }

@@ -18,9 +18,9 @@ src/adapters/
   storage/           json-state.ts            StatePersistence on the filesystem
   whatsapp/          whatsapp.ts (factory), directory.ts, inbound/lifecycle helpers
   chatgpt/           chatgpt.ts (factory), references.ts, dom.ts, projects.ts
-  claude/            claude.ts (factory), references.ts, dom.ts, projects.ts
+  claude/            claude.ts (factory), references.ts, dom.ts, extract.ts, projects.ts
   gemini/            gemini.ts (factory, account guard), dom.ts, extract.ts, references.ts
-  browseros/         mcp.ts                   MCP transport shared by delivery and the project catalog
+  browseros/         mcp.ts (MCP transport shared by delivery and the project catalog), assistant.ts (shared engine), urls.ts, scripts.ts (shared page-script builders), markdown-extraction.ts (shared reply extractor)
 src/interfaces/
   tui/               terminal dashboard
   http/              owner web dashboard (static assets live in web/)

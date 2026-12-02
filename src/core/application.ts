@@ -49,6 +49,15 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
   assistantName(): string { return this.store.settings().providers.map(providerName).join(' / '); }
   /** The project a route has on `provider` (the primary by default). */
   projectRef(route: Route | undefined, provider: ProviderId = this.primaryProvider()): string | null { return route ? slotOf(route, provider).projectRef : null; }
+  /** The contact that holds each project on `provider` (the primary by default), by project ref, leaving out the contact `except`. */
+  projectOwners(provider?: ProviderId, except?: string): Map<string, { id: string; name: string }> {
+    const owners = new Map<string, { id: string; name: string }>();
+    for (const route of this.snapshot().routes) {
+      const ref = this.projectRef(route, provider);
+      if (ref && route.contactId !== except) owners.set(ref, { id: route.contactId, name: route.name });
+    }
+    return owners;
+  }
   /** The provider new contacts and project picks use: the first configured. */
   primaryProvider(): ProviderId { return this.store.settings().providers[0] ?? ''; }
   receive(incoming: IncomingMessage): void { this.bridge.receive(incoming); }
