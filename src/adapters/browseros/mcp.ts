@@ -62,7 +62,11 @@ export async function runScript(connection: Pick<McpConnection, 'client' | 'runN
   signal?.throwIfAborted();
   const result = await connection.client.callTool({ name: connection.runName, arguments: { code, timeout: 25000, maxChars, ...(session ? { session } : {}) } }, undefined, { timeout: 35000, signal })
     .catch((error: unknown) => { throw signal?.aborted ? signal.reason : error; });
-  if (result.isError) throw new Error('BrowserOS tool rejected the operation. Inspect its connection and browser.');
+  if (result.isError) {
+    const detail: unknown = (result.structuredContent as Record<string, unknown> | undefined)?.error;
+    const reason = typeof detail === 'string' ? ` (${detail.slice(0, 200)})` : '';
+    throw new Error(`BrowserOS tool rejected the operation${reason}. Inspect its connection and browser.`);
+  }
   let raw: unknown = result.structuredContent;
   if (!raw) {
     const contents = z.array(z.object({ type: z.string(), text: z.string().optional() })).parse(result.content);
