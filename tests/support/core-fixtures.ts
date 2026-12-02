@@ -9,7 +9,6 @@ import { RoutingState, type PersistedState, type ProviderReferences, type StateP
 
 export const aliasPair = { alias: '123456789@lid', canonical: '14155551234@s.whatsapp.net' };
 export const projectA = `https://chatgpt.com/g/g-p-${'a'.repeat(32)}`;
-export const projectB = `https://chatgpt.com/g/g-p-${'b'.repeat(32)}`;
 export const minute = 60_000;
 
 /**

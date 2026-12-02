@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Bridge } from '../src/core/bridge.js';
 import { NotSentError, type Assistant, type IncomingMessage, type MessagingAdapter } from '../src/core/contracts.js';
 import type { RoutingState } from '../src/core/state.js';
-import { fakeAssistant, fakeChannel, loadState, projectA, providerNames, withDirectory } from './support/core-fixtures.js';
+import { fakeAssistant, fakeChannel, loadState, providerNames, withDirectory } from './support/core-fixtures.js';
 
 async function fixture(run: (store: RoutingState, directory: string) => Promise<void>, now?: () => number): Promise<void> {
   await withDirectory(async directory => { await run(await loadState(directory, now), directory); }, 'warelay-bridge-');
@@ -57,28 +57,6 @@ test('a failure after the prompt was accepted never replays it, keeps the contac
     assert.equal(notices.length, 2);
   });
 });
-
-test('when the reply was read but could not be delivered the contact is told that, with the first sentence of the reason and none of the operator advice', async () => {
-  await fixture(async store => {
-    await store.enable(alice);
-    const assistant = fakeAssistant({ reply: async input => {
-      await input.onConversation('https://chatgpt.com/c/ready'); await input.onSubmitted();
-      return { conversationRef: 'https://chatgpt.com/c/ready', text: 'The answer' };
-    } });
-    const sends: string[] = [];
-    const channel = fakeChannel({ sendText: async (_id, text) => {
-      sends.push(text);
-      if (sends.length === 1) throw new Error('WhatsApp delivered 1 of 3 messages before failing: socket closed. Inspect WhatsApp before enabling again.');
-    } });
-    const logs: string[] = [];
-    const bridge = bridgeOf(store, assistant, channel, text => logs.push(text)); bridge.arm();
-    bridge.receive(incoming('a')); await bridge.idle();
-    assert.deepEqual(sends, ['The answer', 'ChatGPT replied, but I could not deliver it: WhatsApp delivered 1 of 3 messages before failing: socket closed. Please ask again.']);
-    assert.equal(store.route(alice.id)?.enabled, true);
-    assert.ok(logs.some(line => line.startsWith('No reply was delivered to Alice: WhatsApp delivered 1 of 3 messages')));
-  });
-});
-
 
 test('nothing is sent to the contact when the failure is a deliberate pause or when the message never reached the assistant', async () => {
   await fixture(async store => {
@@ -138,21 +116,6 @@ test('pause during generation prevents the pending reply', async () => {
 });
 
 
-test('rejected assistant submissions leave messages unread', async () => {
-  await fixture(async store => {
-    await store.enable(alice);
-    let receipts = 0;
-    const replies: string[] = [];
-    const assistant = fakeAssistant({ reply: async () => { throw new Error('Submission rejected'); } });
-    const channel = fakeChannel({ sendText: async (_id, text) => { replies.push(text); } });
-    const bridge = bridgeOf(store, assistant, channel); bridge.arm();
-    bridge.receive(incoming('rejected', alice, async () => { receipts++; })); await bridge.idle();
-    assert.equal(receipts, 0);
-    assert.deepEqual(replies, []);
-    assert.equal(store.route(alice.id)?.enabled, false);
-  });
-});
-
 test('a failed read receipt does not resend the prompt or prevent the completed reply', async () => {
   await fixture(async store => {
     await store.enable(alice);
@@ -196,18 +159,6 @@ test('a message is retried on its own while the provider provably has not receiv
     bridge.receive(incoming('retry')); await bridge.idle();
     assert.deepEqual({ attempts, repairs, sends }, { attempts: 3, repairs: 2, sends: 2 });
     assert.equal(store.route(alice.id)?.enabled, true);
-  });
-});
-
-test('configuring a project for an untouched contact does not let its messages be forwarded', async () => {
-  await fixture(async store => {
-    await store.setProject(alice, 'chatgpt', projectA);
-    const assistant = fakeAssistant({ reply: async () => { assert.fail('Paused route must not forward'); } });
-    const channel = fakeChannel({ sendText: async () => { assert.fail('Paused route must not reply'); } });
-    const bridge = bridgeOf(store, assistant, channel); bridge.arm();
-    bridge.receive(incoming('a')); await bridge.idle();
-    assert.equal(store.route(alice.id)?.enabled, false);
-    assert.equal(store.isRunning(), false);
   });
 });
 

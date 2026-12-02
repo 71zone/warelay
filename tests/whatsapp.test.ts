@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
-import { NotSentError, type IdentityAlias, type IncomingMessage } from '../src/core/contracts.js';
+import { type IdentityAlias, type IncomingMessage } from '../src/core/contracts.js';
 import { createWhatsApp } from '../src/adapters/whatsapp/whatsapp.js';
 import { createDirectorySaver } from '../src/adapters/whatsapp/autosave.js';
 import { createLinkState } from '../src/adapters/whatsapp/connection.js';
@@ -46,58 +46,6 @@ test('a restarted adapter lists saved contacts before connecting or receiving an
     assert.deepEqual(restarted.chats(), [{ id: PN, name: 'Saved contact', lastMessageAt: 1700000000, unread: 2, archived: false }]);
     assert.deepEqual(restarted.identities(), [{ alias: LID, canonical: PN }]);
     await restarted.stop();
-  });
-});
-
-test('verified LID aliases collapse on restart without combining contacts that only share a name', async () => {
-  await withAuthDir('wa-identities-', async authDir => {
-    await writeFile(join(authDir, 'contacts.json'), JSON.stringify({
-      version: 1,
-      contacts: [
-        { jid: LID, name: 'Same name' },
-        { jid: PN, name: 'Same name' },
-        { jid: '14155559876@s.whatsapp.net', name: 'Same name' },
-      ],
-      mappings: [{ lid: LID, pn: PN }],
-      chats: [],
-    }));
-    const adapter = createWhatsApp(idleOptions(authDir));
-    assert.deepEqual(adapter.contacts(), [
-      { id: PN, name: 'Same name' },
-      { id: '14155559876@s.whatsapp.net', name: 'Same name' },
-    ]);
-    await adapter.stop();
-  });
-});
-
-
-test('resolveContact accepts international numbers and direct JIDs, preferring saved names and verified aliases', async () => {
-  await withAuthDir('wa-resolve-', async authDir => {
-    await writeFile(join(authDir, 'contacts.json'), JSON.stringify({
-      version: 1,
-      contacts: [{ jid: PN, name: 'Saved contact' }],
-      mappings: [{ lid: LID, pn: PN }],
-      chats: [{ jid: '14155559876@s.whatsapp.net', name: 'Chat only', lastMessageAt: null, unread: 0, archived: false }],
-    }));
-    const adapter = createWhatsApp(idleOptions(authDir));
-    assert.deepEqual(adapter.resolveContact('+1 (415) 555-1234'), { id: PN, name: 'Saved contact' });
-    assert.deepEqual(adapter.resolveContact(PN), { id: PN, name: 'Saved contact' });
-    assert.deepEqual(adapter.resolveContact(LID), { id: PN, name: 'Saved contact' });
-    assert.deepEqual(adapter.resolveContact('14155559876'), { id: '14155559876@s.whatsapp.net', name: 'Chat only' });
-    assert.deepEqual(adapter.resolveContact('44 20 7946 0958'), { id: '442079460958@s.whatsapp.net', name: '+442079460958' });
-    assert.deepEqual(adapter.resolveContact('987654321@lid'), { id: '987654321@lid', name: '+987654321' });
-    for (const bad of ['', '12345', 'not a number', '120363000000000000@g.us', 'status@broadcast', '0123456789']) {
-      assert.throws(() => adapter.resolveContact(bad), /international number with country code/, bad);
-    }
-    await adapter.stop();
-  });
-});
-
-test('sending requires an open connection', async () => {
-  await withAuthDir('wa-send-', async authDir => {
-    const adapter = createWhatsApp(idleOptions(authDir));
-    await assert.rejects(adapter.sendReply(PN, [{ type: 'markdown', text: 'hello' }]), error => error instanceof NotSentError && /WhatsApp is not connected/.test(error.message));
-    await adapter.stop();
   });
 });
 

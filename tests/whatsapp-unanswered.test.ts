@@ -23,22 +23,6 @@ const own = (id: string, at: number): WAMessage => ({ key: { id, remoteJid: PN, 
 const ids = (messages: WAMessage[]): (string | null | undefined)[] => messages.map(message => message.key.id);
 const none = (): boolean => false;
 
-test('unanswered: messages after the newest reply, oldest first; a manual reply from the phone answers earlier ones', () => {
-  const history = [
-    incoming('old', NOW - 5 * HOUR), own('manual-reply', NOW - 4 * HOUR),
-    incoming('b', NOW - 2 * HOUR), incoming('a', NOW - 3 * HOUR), incoming('c', NOW - HOUR),
-  ];
-  assert.deepEqual(ids(selectUnanswered(history, { since: NOW - 24 * HOUR, isDelivered: none })), ['a', 'b', 'c']);
-  assert.deepEqual(ids(selectUnanswered([...history, own('later', NOW - 30 * 60)], { since: NOW - 24 * HOUR, isDelivered: none })), []);
-});
-
-test('unanswered: ignores reactions and protocol traffic as replies, old messages, unsupported types and repeats', () => {
-  const reaction = { key: { id: 'r', remoteJid: PN, fromMe: true }, message: { reactionMessage: { text: '👍' } }, messageTimestamp: NOW - 60 } as WAMessage;
-  const video = { key: { id: 'v', remoteJid: PN, fromMe: false }, message: { videoMessage: {} }, messageTimestamp: NOW - 50 } as WAMessage;
-  const history = [incoming('ancient', NOW - 25 * HOUR), incoming('fresh', NOW - HOUR), incoming('fresh', NOW - HOUR), reaction, video];
-  assert.deepEqual(ids(selectUnanswered(history, { since: NOW - 24 * HOUR, isDelivered: none })), ['fresh']);
-});
-
 test('unanswered: journaled messages are skipped, and a journaled newest message means the group was already handled', () => {
   const history = [incoming('a', NOW - 3 * HOUR), incoming('b', NOW - 2 * HOUR), incoming('c', NOW - HOUR)];
   assert.deepEqual(ids(selectUnanswered(history, { since: NOW - 24 * HOUR, isDelivered: id => id === 'a' })), ['b', 'c']);

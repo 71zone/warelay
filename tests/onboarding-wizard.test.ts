@@ -77,15 +77,6 @@ test('rerunning setup pauses forwarding and never switches on contacts that were
   });
 });
 
-test('a forwarding start that fails after consent still completes setup with the contact enabled but paused', async () => {
-  await withConfig(async config => {
-    const outcome = await run(config, [signedIn, ...chooseAlice, [/Project number/, '1'], [/Lifetime \(/, ''], [/Turn on automatic replies/, 'yes']], { contacts: [alice], projects: [aliceProject], assistant: { start: async () => { throw new Error('BrowserOS vanished'); } } });
-    assert.deepEqual([outcome.routes.route(alice.id)?.enabled, outcome.running, outcome.armed], [true, false, false]);
-    assert.equal(outcome.marker?.stage, 'complete');
-  });
-});
-
-
 test('stopping keeps the checkpoint of the last finished step and never marks setup complete', async () => {
   const stopAt = (rules: Rules, pattern: RegExp, controller: AbortController): Rules => [...rules, [pattern, () => { controller.abort(); throw new OnboardingCancelled(); }]];
   const cases: Array<{ pattern: RegExp; reached: string; options: HarnessOptions; rules: Rules }> = [

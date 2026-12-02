@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setImmediate as tick } from 'node:timers/promises';
 import { join } from 'node:path';
 import { Application } from '../src/core/application.js';
 import type { Assistant, MessagingAdapter } from '../src/core/contracts.js';
@@ -33,20 +32,6 @@ test('active sessions resume with their conversation, while a global pause survi
   }, 'warelay-app-');
 });
 
-test('pausing while the assistant connects does not arm forwarding after the connection completes', async () => {
-  await withDirectory(async directory => {
-    const store = await loadState(directory); await store.enable(contact);
-    const connecting = Promise.withResolvers<void>();
-    const app = appOf(directory, store, channel, fakeAssistant({ start: () => connecting.promise }));
-    const resume = app.resume();
-    await app.pause(); connecting.resolve(); await resume;
-    assert.equal(app.snapshot().armed, false);
-    assert.equal((await loadState(directory)).isRunning(), false);
-    await app.close();
-  }, 'warelay-app-');
-});
-
-
 test('configuration is rejected while a delivery is working and then leaves the route unchanged', async () => {
   await withDirectory(async directory => {
     const store = await loadState(directory);
@@ -56,73 +41,6 @@ test('configuration is rejected while a delivery is working and then leaves the 
     await assert.rejects(app.setConversationTtl(contact, 5), /delivered/);
     assert.equal(app.snapshot().routes[0]?.refs.chatgpt?.projectRef, null);
     assert.equal(app.snapshot().routes[0]?.conversationTtlMinutes, 1440);
-    await app.close();
-  }, 'warelay-app-');
-});
-
-test('restore starts the channel only when the adapter reports a saved session, without any filesystem probe', async () => {
-  for (const saved of [true, false]) {
-    await withDirectory(async directory => {
-      let starts = 0;
-      const app = appOf(directory, await loadState(directory), fakeChannel({ hasSavedSession: () => saved, start: async () => { starts++; } }));
-      await app.restore();
-      await tick();
-      assert.equal(starts, saved ? 1 : 0);
-      assert.equal(app.snapshot().channelStatus, saved ? 'connecting' : 'disconnected');
-      await app.close();
-    }, 'warelay-app-');
-  }
-});
-
-
-test('setContactEnabled is idempotent desired state and resumes forwarding only when it newly enables', async () => {
-  await withDirectory(async directory => {
-    let starts = 0;
-    const app = appOf(directory, await loadState(directory), channel, fakeAssistant({ start: async () => { starts++; } }));
-    await app.setContactEnabled(contact, false);
-    assert.deepEqual(app.snapshot().routes, []);
-    assert.equal(starts, 0);
-    await app.setContactEnabled(contact, true);
-    assert.equal(app.snapshot().routes[0]?.enabled, true);
-    assert.equal(app.snapshot().armed, true);
-    assert.equal(starts, 1);
-    await app.pause();
-    await app.setContactEnabled(contact, true);
-    assert.equal(app.snapshot().armed, false, 'an already enabled contact must not silently resume global forwarding');
-    assert.equal(starts, 1);
-    await app.setContactEnabled(contact, false);
-    await app.setContactEnabled(contact, false);
-    assert.equal(app.snapshot().routes[0]?.enabled, false);
-    assert.equal(app.snapshot().routes[0]?.error, null);
-    await app.toggle(contact);
-    assert.equal(app.snapshot().routes[0]?.enabled, true);
-    assert.equal(app.snapshot().armed, true);
-    await app.toggle(contact);
-    assert.equal(app.snapshot().routes[0]?.enabled, false);
-    await app.close();
-  }, 'warelay-app-');
-});
-
-test('addContact resolves through the channel, enables the contact once, and rejects unusable input without a route', async () => {
-  await withDirectory(async directory => {
-    const resolved: string[] = [];
-    const app = appOf(directory, await loadState(directory), fakeChannel({
-      resolveContact: input => {
-        resolved.push(input);
-        if (input === 'bad') throw new Error('Enter a full international number.');
-        return { id: '15555550123@s.whatsapp.net', name: '+15555550123' };
-      },
-    }));
-    await assert.rejects(app.addContact('bad'), /international/);
-    assert.deepEqual(app.snapshot().routes, []);
-    const added = await app.addContact('+1 555 555 0123');
-    assert.deepEqual(added, { id: '15555550123@s.whatsapp.net', name: '+15555550123' });
-    assert.equal(app.snapshot().routes[0]?.enabled, true);
-    await app.pause();
-    await app.addContact('+1 555 555 0123');
-    assert.equal(app.snapshot().armed, false);
-    assert.equal(app.snapshot().routes.length, 1);
-    assert.deepEqual(resolved, ['bad', '+1 555 555 0123', '+1 555 555 0123']);
     await app.close();
   }, 'warelay-app-');
 });

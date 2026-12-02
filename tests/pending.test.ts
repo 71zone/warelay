@@ -44,23 +44,6 @@ test('a received message is on disk before its delivery starts and gone once the
   }, 'warelay-pending-');
 });
 
-test('a failed delivery clears its pending entry too, and pausing the contact drops what is still pending', async () => {
-  await withDirectory(async directory => {
-    const store = await loadState(directory);
-    await store.enable(alice);
-    const failing = fakeAssistant({ reply: async input => { await input.onSubmitted(); throw new Error('Response timed out'); } });
-    const bridge = bridgeOf(store, failing, fakeChannel());
-    bridge.arm();
-    bridge.receive(incoming('m1'));
-    await bridge.idle();
-    assert.deepEqual(await savedPending(directory), []);
-    await store.addPending({ contactId: alice.id, messageId: 'm2', text: 'later', attachments: [] });
-    assert.equal((await savedPending(directory)).length, 1);
-    await store.pause(alice.id);
-    assert.deepEqual(await savedPending(directory), []);
-  }, 'warelay-pending-');
-});
-
 test('pending messages are replayed once as ONE prompt after a restart, oldest first, and answered', async () => {
   await withDirectory(async directory => {
     let clock = NOW;

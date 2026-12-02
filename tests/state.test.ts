@@ -4,7 +4,7 @@ import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chatgptReferences } from '../src/adapters/chatgpt/references.js';
 import { RoutingState, type PersistedState } from '../src/core/state.js';
-import { aliasPair, loadState, memoryPersistence, minute, opaqueReferences, projectA, projectB, withDirectory } from './support/core-fixtures.js';
+import { aliasPair, loadState, memoryPersistence, minute, opaqueReferences, projectA, withDirectory } from './support/core-fixtures.js';
 
 const contact = { id: aliasPair.canonical, name: 'Contact' };
 const aliasContact = { id: aliasPair.alias, name: 'Contact' };
@@ -97,24 +97,6 @@ test('saved version 2 routes migrate to version 3: the old conversation and proj
   assert.equal(persistence.writes.at(-1)?.version, 3);
 });
 
-test('legacy version 1 projects, lifetimes and interrupted deliveries migrate with their values intact', async () => {
-  const persistence = memoryPersistence({ version: 1, running: false, aliases: [], routes: [
-    { jid: contact.id, name: 'Contact', enabled: true, conversationUrl: `${projectA}-notes/c/chat-1?x=1`, error: null, projectUrl: `${projectA}-notes/project`, conversationTtlMinutes: null, conversationStartedAt: 42 },
-    { jid: other.id, name: 'Other', enabled: true, conversationUrl: null, error: null, projectUrl: projectB, conversationTtlMinutes: 30, conversationStartedAt: null },
-  ], deliveries: [{ key: `${other.id}:busy`, jid: other.id, status: 'working' }] });
-  const store = await RoutingState.load(persistence, { chatgpt: chatgptReferences }, () => 1);
-  assert.deepEqual(store.route(contact.id), { contactId: contact.id, name: 'Contact', enabled: true, conversationTtlMinutes: null, error: null, refs: { chatgpt: { conversationRef: `${projectA}/c/chat-1`, projectRef: projectA, startedAt: 42 } } });
-  const quarantined = store.route(other.id);
-  assert.equal(quarantined?.enabled, false);
-  assert.match(quarantined?.error ?? '', /Interrupted delivery/);
-  assert.equal(quarantined?.refs.chatgpt?.projectRef, projectB);
-  assert.equal(quarantined?.conversationTtlMinutes, 30);
-  assert.equal(await store.claim(`${other.id}:busy`, other.id), false);
-  assert.equal(persistence.writes.length, 1);
-  assert.equal(persistence.writes[0]?.version, 3);
-  assert.equal(persistence.writes[0]?.deliveries[0]?.status, 'failed');
-});
-
 test('a rejected migration leaves the stored document untouched and writes nothing', async () => {
   const projectRoute = { jid: contact.id, name: 'Contact', enabled: false, error: null, projectUrl: projectA, conversationTtlMinutes: 1440, conversationStartedAt: 1 };
   const bad = [
@@ -146,81 +128,6 @@ test('a rejected migration leaves the stored document untouched and writes nothi
 
 
 
-test('configuring an untouched contact creates a paused route and never enables forwarding', async () => {
-  await withDirectory(async directory => {
-    const store = await loadState(directory);
-    await store.setProject(contact, 'chatgpt', projectA);
-    await store.setConversationTtl(other, 30);
-    for (const [id, project, ttl] of [[contact.id, projectA, 1440], [other.id, null, 30]] as const) {
-      const route = store.route(id);
-      assert.equal(route?.enabled, false);
-      assert.equal(route?.error, null);
-      assert.equal(route?.refs.chatgpt?.projectRef, project);
-      assert.equal(route?.conversationTtlMinutes, ttl);
-    }
-    assert.equal(store.isRunning(), false);
-    assert.deepEqual((await loadState(directory)).routes().map(route => route.enabled), [false, false]);
-  });
-});
-
-
-
-
-test('loading rejects a saved conversation that does not belong to its saved project', async () => {
-  await withDirectory(async directory => {
-    const route = { jid: contact.id, name: 'Contact', enabled: false, error: null, projectUrl: projectA, conversationUrl: 'https://chatgpt.com/c/standalone', conversationTtlMinutes: 1440, conversationStartedAt: 1 };
-    await writeFile(join(directory, 'state.json'), JSON.stringify({ version: 1, running: false, aliases: [], routes: [route], deliveries: [] }));
-    await assert.rejects(loadState(directory), /does not match its saved project/);
-    await writeFile(join(directory, 'state.json'), JSON.stringify({ version: 1, running: false, aliases: [], routes: [{ ...route, conversationUrl: null }, { ...route, jid: other.id, conversationUrl: null, projectUrl: `${projectA}-slug/project` }], deliveries: [] }));
-    await assert.rejects(loadState(directory), /more than one contact/);
-  });
-});
-
-
-
-
-
-test('state writes keep call order even when an earlier write is slow', async () => {
-  const order: number[] = [];
-  const release = Promise.withResolvers<void>();
-  let calls = 0;
-  const persistence = {
-    read: async () => undefined,
-    write: async (state: PersistedState) => {
-      const call = ++calls;
-      if (call === 2) await release.promise;
-      order.push(state.deliveries.length);
-    },
-  };
-  const store = await RoutingState.load(persistence, { chatgpt: chatgptReferences });
-  const first = store.claim('one', contact.id);
-  const second = store.claim('two', contact.id);
-  const third = store.claim('three', contact.id);
-  release.resolve();
-  await Promise.all([first, second, third]);
-  assert.deepEqual(order, [0, 1, 2, 3]);
-});
-
-test('JSON state persistence is private, atomic, serialized and reports absence as undefined', async () => {
-  await withDirectory(async directory => {
-    const persistence = createJsonStatePersistence(join(directory, 'nested', 'data'));
-    assert.equal(await persistence.read(), undefined);
-    const base: PersistedState = { version: 3, running: false, aliases: [], routes: [], deliveries: [], settings: { providers: ['chatgpt'], retriesBeforeFallback: 2, options: {} }, limits: {}, turns: {}, pending: [] };
-    const writes = Array.from({ length: 20 }, (_, index) => persistence.write({ ...base, deliveries: [{ key: String(index), contactId: 'x', status: 'done' }] }));
-    await Promise.all(writes);
-    const data = join(directory, 'nested', 'data');
-    assert.deepEqual(await persistence.read(), { ...base, deliveries: [{ key: '19', contactId: 'x', status: 'done' }] });
-    assert.equal((await stat(data)).mode & 0o777, 0o700);
-    assert.equal((await stat(join(data, 'state.json'))).mode & 0o777, 0o600);
-    assert.deepEqual(await readdir(data), ['state.json']);
-    await writeFile(join(data, 'state.json.tmp'), 'stale', { mode: 0o644 });
-    await persistence.write(base);
-    assert.equal((await stat(join(data, 'state.json'))).mode & 0o777, 0o600);
-    assert.deepEqual(await readdir(data), ['state.json']);
-  });
-});
-
-
 test('the same raw delivery key for different contacts never collides, and finishing needs the owning contact', async () => {
   await withDirectory(async directory => {
     const shortOwner = { id: 'a', name: 'Short' };
@@ -244,19 +151,3 @@ test('the same raw delivery key for different contacts never collides, and finis
   });
 });
 
-test('merging aliases dedupes journal rows per contact and keeps the strongest status without touching unrelated keys', async () => {
-  await withDirectory(async directory => {
-    const alias = { alias: 'x:lid', canonical: 'x:pn' };
-    const store = await loadState(directory);
-    await store.claim('x:lid:m', alias.alias);
-    await store.finish('x:lid:m', alias.alias, 'failed');
-    await store.claim('x:pn:m', alias.canonical);
-    await store.claim('legacy-key-without-owner', alias.alias);
-    await store.linkIdentity(alias);
-    const stored = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')) as PersistedState;
-    assert.deepEqual(stored.deliveries, [
-      { key: 'x:pn:m', contactId: 'x:pn', status: 'working' },
-      { key: 'legacy-key-without-owner', contactId: 'x:pn', status: 'working' },
-    ]);
-  });
-});

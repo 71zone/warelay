@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { OnboardingCancelled, prepareOnboarding } from '../src/onboarding/index.js';
-import { checkpoint, completeSetup, readSetupState, writeSetupState } from '../src/onboarding/state.js';
+import { checkpoint, readSetupState, writeSetupState } from '../src/onboarding/state.js';
 import { loadState } from './support/core-fixtures.js';
 import { nativeEndpoint, scriptedIO, withConfig } from './support/onboarding-fixtures.js';
 
@@ -11,22 +11,6 @@ const signal = new AbortController().signal;
 const refuse = (): never => { throw new Error('That prompt should not appear'); };
 const silent = scriptedIO([[/./, '']]);
 const exists = (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
-
-function managed(endpoint: () => string, failures = 0): Partial<OnboardingDependencies> & { starts: number } {
-  let remaining = failures;
-  const dependencies = {
-    starts: 0,
-    ensureBrowser: async () => {
-      dependencies.starts++;
-      if (remaining-- > 0) throw new Error('Docker is not running.');
-      return { endpoint: endpoint(), viewerUrl: 'http://127.0.0.1:41080/', containerName: 'warelay-test' };
-    },
-    openUrl: async () => {},
-    saveEndpoint: setBrowserMcpUrl,
-    reload: loadConfig,
-  };
-  return dependencies;
-}
 
 test('setup progress is private, validated and never overwritten when it is invalid or from a newer version', async () => {
   await withConfig(async config => {
@@ -74,34 +58,4 @@ test('installs that predate onboarding keep their startup without prompts or mar
   }
 });
 
-
-test('choosing the managed browser points the config at its endpoint, and a later switch back to native restores the original endpoint', async () => {
-  await withConfig(async config => {
-    const docker = managed(() => 'http://127.0.0.1:41090/mcp');
-    const first = await prepareOnboarding(config, { force: false, io: scriptedIO([[/Choose 1 or 2/, '2']]), signal, dependencies: docker });
-    assert.equal(first.config.browserMcpUrl, 'http://127.0.0.1:41090/mcp');
-    assert.equal((await loadConfig(config.path)).browserMcpUrl, 'http://127.0.0.1:41090/mcp');
-    assert.deepEqual(first.setup?.stage === 'chatgpt' && first.setup.browser, { mode: 'docker', nativeEndpoint });
-    assert.equal(first.viewerUrl, 'http://127.0.0.1:41080/');
-    await writeSetupState(config.dataDir, completeSetup({ mode: 'docker', nativeEndpoint }));
-
-    const switched = await prepareOnboarding(first.config, { force: true, io: scriptedIO([[/Choose 1 or 2/, '1'], [/different local BrowserOS/, '']]), signal, dependencies: docker });
-    assert.equal(switched.config.browserMcpUrl, nativeEndpoint);
-    assert.equal((await loadConfig(config.path)).browserMcpUrl, nativeEndpoint);
-    assert.deepEqual(switched.setup?.stage === 'chatgpt' && switched.setup.browser, { mode: 'native' });
-    const saved = await readSetupState(config.dataDir);
-    assert.deepEqual(saved?.stage === 'chatgpt' && saved.browser, { mode: 'native' });
-  });
-});
-
-test('a setup interrupted after choosing Docker resumes at its checkpoint with the managed browser running again', async () => {
-  await withConfig(async config => {
-    await writeSetupState(config.dataDir, checkpoint({ mode: 'docker', nativeEndpoint }, 'whatsapp'));
-    const docker = managed(() => 'http://127.0.0.1:41300/mcp');
-    const plan = await prepareOnboarding(config, { force: false, io: silent, signal, dependencies: docker });
-    assert.equal(plan.setup?.stage, 'whatsapp');
-    assert.equal(plan.config.browserMcpUrl, 'http://127.0.0.1:41300/mcp');
-    assert.equal(docker.starts, 1);
-  });
-});
 

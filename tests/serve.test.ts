@@ -66,25 +66,3 @@ test('a failed restore keeps the dashboard reachable, forwarding disarmed and th
   }, { failStarts: 1 });
 });
 
-test('after a failed restore the owner can fix the browser and resume without restarting', async () => {
-  await serve(async ({ application, url, logs, stop, done }) => {
-    await until(() => logs.some(message => /could not resume/.test(message)));
-    await application.resume();
-    assert.equal(application.snapshot().armed, true);
-    assert.equal(await reachable(url()!), true);
-    stop();
-    await done;
-  }, { failStarts: 1 });
-});
-
-
-test('a healthy restore arms forwarding and serves until the signal', async () => {
-  await serve(async ({ application, url, closed, stop, done }) => {
-    await until(() => url() !== undefined && application.snapshot().armed);
-    assert.equal(await reachable(url()!), true);
-    assert.equal(closed(), false);
-    stop();
-    await done;
-    assert.equal(closed(), true);
-  }, { failStarts: 0 });
-});

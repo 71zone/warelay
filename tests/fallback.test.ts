@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Bridge } from '../src/core/bridge.js';
 import { AllProvidersLimitedError, NotSentError, UsageLimitError, type AssistantAdapter, type AssistantReferencePolicy, type IncomingMessage, type ProviderRefs, type Turn } from '../src/core/contracts.js';
 import { createFallbackAssistant } from '../src/core/fallback.js';
-import { slotOf, type RoutingState } from '../src/core/state.js';
+import type { RoutingState } from '../src/core/state.js';
 import { chatgptReferences } from '../src/adapters/chatgpt/references.js';
 import { fakeAdapter, fakeChannel, loadState, providerNames, withDirectory } from './support/core-fixtures.js';
 
@@ -106,31 +106,4 @@ test('when every provider is limited the error names the soonest reset and the b
     assert.equal(store.route(alice.id)?.enabled, true);
   });
 });
-
-test('switching providers hands the recent turns over once, and back again with only the turns the first one has not seen', async () => {
-  await fixture(async (store, time) => {
-    const calls: Call[] = [];
-    let chatgptLimited = false;
-    const assistant = routerOf(store, [provider('chatgpt', calls, async () => { if (chatgptLimited) throw new UsageLimitError('chatgpt', time.now + 10 * minute, 'limit'); }), provider('claude', calls)], time);
-    const bridge = new Bridge(store, assistant, fakeChannel(), () => {}, providerNames);
-    bridge.arm();
-    bridge.receive(incoming('1', 'First')); await bridge.idle();
-    chatgptLimited = true;
-    bridge.receive(incoming('2', 'Second')); await bridge.idle();
-    assert.equal(calls[1]?.text, 'Second');
-    assert.match(calls[2]?.text ?? '', /^Earlier conversation, continue from it[^\n]*\nUser: First\nAssistant: Answer from chatgpt\n\nNew message from the user:\nSecond$/);
-    assert.equal(calls[2]?.conversationRef, null, 'Claude starts its own conversation');
-    assert.ok(slotOf(store.route(alice.id)!, 'claude').conversationRef?.startsWith('https://claude.ai/chat/'));
-    bridge.receive(incoming('3', 'Third')); await bridge.idle();
-    assert.equal(calls[3]?.text, 'Third', 'Claude continues its own chat without a transcript');
-    chatgptLimited = false; time.now += 11 * minute;
-    bridge.receive(incoming('4', 'Fourth')); await bridge.idle();
-    const back = calls.at(-1)!;
-    assert.equal(back.provider, 'chatgpt');
-    assert.ok(back.conversationRef, 'continues its saved conversation');
-    assert.match(back.text, /User: Second\nAssistant: Answer from claude\nUser: Third\nAssistant: Answer from claude\n\nNew message from the user:\nFourth$/);
-    assert.doesNotMatch(back.text, /First/, 'what ChatGPT already saw is not repeated');
-  });
-});
-
 

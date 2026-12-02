@@ -11,7 +11,6 @@ import { fakeAssistant, fakeChannel, loadState, opaqueReferences, providerNames,
 export interface Reply { status: number; headers: IncomingHttpHeaders; text: string; json: unknown }
 export interface StreamEvent { event: string; data: unknown }
 export type StateJson = StateView & { qr: string | null; activity?: ActivityEntry[] };
-export interface ErrorJson { error: string; message: string }
 export interface Session { cookie: string; csrf: string }
 export interface RequestOptions { headers?: Record<string, string | undefined>; body?: string | Buffer; chunks?: Buffer[] }
 
@@ -39,7 +38,6 @@ export interface Harness {
   signIn(): Promise<Session>;
   api(session: Session, method: string, path: string, body?: unknown, headers?: Record<string, string | undefined>): Promise<Reply>;
   events(session: Session | null, headers?: Record<string, string | undefined>): Promise<EventStream>;
-  persisted(): Promise<PersistedState>;
 }
 
 export interface HarnessOptions {
@@ -51,11 +49,7 @@ export interface HarnessOptions {
 
 // Test-only views over JSON the server just produced; the shapes are the server's own exported types.
 export const asState = (value: unknown): StateJson => value as StateJson;
-/** The state returned by a successful command. */
-export const commandState = (reply: Reply): StateJson => asState((reply.json as { state: unknown }).state);
-export const sessionInfo = (reply: Reply): { authenticated: boolean; csrfToken?: string } => reply.json as { authenticated: boolean; csrfToken?: string };
 export const activityMessage = (event: StreamEvent): string => (event.data as ActivityEntry).message;
-export const asError = (reply: Reply): ErrorJson => reply.json as ErrorJson;
 
 export function sessionOf(reply: Reply): Session {
   const raw = reply.headers['set-cookie']?.[0] ?? '';
@@ -132,7 +126,6 @@ export async function withServer(run: (harness: Harness) => Promise<void>, optio
         ? { headers: { cookie: session.cookie, ...headers } }
         : json(body ?? {}, { cookie: session.cookie, 'x-csrf-token': session.csrf, ...headers })),
       events: (session, headers) => openEvents(port, session ? { cookie: session.cookie, ...headers } : headers ?? {}),
-      persisted: async () => JSON.parse(await readFile(join(dataDir, 'state.json'), 'utf8')) as PersistedState,
     };
     try { await run(harness); }
     finally {

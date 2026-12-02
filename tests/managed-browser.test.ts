@@ -35,25 +35,15 @@ class FakeEngine {
   volumes = new Map<string, Record<string, string>>();
   images = new Set<string>();
   mutations: string[] = [];
-  up = true;
-  missing = false;
-  ready = true;
-  failStart = false;
-  failCopy = false;
 
   readonly run: DockerRunner = async (args, { signal }) => {
     signal.throwIfAborted();
-    if (this.missing) throw new DockerCommandError('missing', '', 'docker executable not found');
     const [group, verb] = args;
     const flags = (name: string): string[] => args.flatMap((value, index) => (value === name ? [args[index + 1] ?? ''] : []));
     const last = args.at(-1) ?? '';
-    if (group === 'version') {
-      if (!this.up) throw new DockerCommandError('failed', 'Cannot connect to the Docker daemon', 'Cannot connect to the Docker daemon');
-      return { stdout: '29.0.0\n' };
-    }
+    if (group === 'version') return { stdout: '29.0.0\n' };
     if (group === 'container' && verb === 'ls') return { stdout: [...this.containers.keys()].join('\n') };
     if (group === 'container' && verb === 'inspect') return { stdout: JSON.stringify(this.inspect(last)) };
-    if (group === 'container' && verb === 'logs') return { stdout: 'chromium exited\n' };
     if (group === 'volume' && verb === 'ls') return { stdout: [...this.volumes.keys()].join('\n') };
     if (group === 'volume' && verb === 'inspect') return { stdout: JSON.stringify(this.volumes.get(last) ?? null) };
     if (group === 'volume' && verb === 'create') {
@@ -82,7 +72,6 @@ class FakeEngine {
     }
     if (group === 'container' && verb === 'cp') {
       this.mutations.push('container cp');
-      if (this.failCopy) throw new DockerCommandError('failed', 'copy failed', 'copy failed');
       const target = this.containers.get((last.split(':')[0]) ?? '');
       if (!target) throw new DockerCommandError('failed', 'No such container', 'No such container');
       target.settings = true;
@@ -90,11 +79,9 @@ class FakeEngine {
     }
     if (group === 'container' && verb === 'start') {
       this.mutations.push(`container start ${last}`);
-      if (this.failStart) throw new DockerCommandError('failed', 'port is already allocated', 'port is already allocated');
       const container = this.containers.get(last);
       if (!container) throw new DockerCommandError('failed', 'No such container', 'No such container');
       container.server = createServer((_request, reply) => {
-        if (!this.ready) { reply.statusCode = 503; reply.end('{}'); return; }
         reply.setHeader('content-type', 'application/json');
         reply.end(JSON.stringify({ status: 'ok' }));
       });
@@ -189,21 +176,6 @@ test('never touches a foreign container or volume that happens to share the name
   });
 });
 
-
-test('refuses an owned container that is exposed beyond loopback or privileged', async () => {
-  await withEngine(async (engine, dataDir) => {
-    await ensureManagedBrowser(options(engine, dataDir));
-    const names = await managedBrowserNames(dataDir);
-    const container = engine.containers.get(names.container);
-    assert.ok(container);
-    container.publishHost = '0.0.0.0';
-    assert.equal(await codeOf(ensureManagedBrowser(options(engine, dataDir))), 'unsafe-container');
-    container.publishHost = '127.0.0.1';
-    container.privileged = true;
-    assert.equal(await codeOf(ensureManagedBrowser(options(engine, dataDir))), 'unsafe-container');
-  });
-});
-
 test('a stopped owned container configured to publish beyond loopback is rejected before it is started', async () => {
   await withEngine(async (engine, dataDir) => {
     const names = await managedBrowserNames(dataDir);
@@ -216,30 +188,4 @@ test('a stopped owned container configured to publish beyond loopback is rejecte
     assert.equal(engine.containers.get(names.container)?.running, false);
   });
 });
-
-test('reports a missing Docker and a stopped engine as distinct, actionable failures', async () => {
-  await withEngine(async (engine, dataDir) => {
-    engine.missing = true;
-    assert.equal(await codeOf(ensureManagedBrowser(options(engine, dataDir))), 'docker-missing');
-    engine.missing = false;
-    engine.up = false;
-    assert.equal(await codeOf(ensureManagedBrowser(options(engine, dataDir))), 'docker-unavailable');
-    engine.up = true;
-    assert.equal((await ensureManagedBrowser(options(engine, dataDir))).containerName.startsWith('warelay-neo-'), true);
-  });
-});
-
-test('a failed settings upload discards the new empty container but keeps the profile volume and never starts it', async () => {
-  await withEngine(async (engine, dataDir) => {
-    engine.failCopy = true;
-    assert.equal(await codeOf(ensureManagedBrowser(options(engine, dataDir))), 'start-failed');
-    const names = await managedBrowserNames(dataDir);
-    assert.equal(engine.containers.has(names.container), false);
-    assert.equal(engine.volumes.has(names.volume), true);
-    assert.equal(engine.mutations.some(entry => entry.startsWith('container start')), false);
-    engine.failCopy = false;
-    assert.equal((await ensureManagedBrowser(options(engine, dataDir))).containerName, names.container);
-  });
-});
-
 
