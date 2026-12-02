@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/warelay-logo.svg" alt="warelay" width="360">
+</p>
+
 # warelay
 
 AI assistants (ChatGPT, Claude, Gemini) through WhatsApp. A self-hosted relay that forwards selected contacts' messages to the assistant's web app through BrowserOS Neo and sends the replies back.
