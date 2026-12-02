@@ -242,6 +242,7 @@ export class RoutingState {
       if (kept.length > 0) options[provider] = Object.fromEntries(kept.map(([key, value]) => [key, value.trim()]));
     }
     this.data.settings = { providers: [...providers], retriesBeforeFallback: settings.retriesBeforeFallback, options };
+    this.data.limits = {};
     await this.save();
   }
   /** When `provider` is usable again, or null when it is not limited now. */

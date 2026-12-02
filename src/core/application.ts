@@ -83,7 +83,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
   /** Chooses the assistants and their order (first = primary) and how often a send that did not leave is retried before the next assistant takes over. */
   async setAssistantSettings(settings: AssistantSettings): Promise<void> {
     await this.store.setSettings(settings);
-    this.log(`Assistants: ${this.assistantName()}; ${settings.retriesBeforeFallback} retr${settings.retriesBeforeFallback === 1 ? 'y' : 'ies'} before falling back. Contacts keep their saved conversation on each one.`);
+    this.log(`Assistants: ${this.assistantName()}; ${settings.retriesBeforeFallback} retr${settings.retriesBeforeFallback === 1 ? 'y' : 'ies'} before falling back. Contacts keep their saved conversation on each one. Any pause on an assistant is cleared.`);
   }
   /**
    * Self-healing watchdog. Forwarding the user asked for (the saved running flag) must not stay off because a dependency blipped: whenever it is
