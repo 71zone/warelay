@@ -2,6 +2,7 @@ import type { CommandContext, CommandOutcome, CommandServices } from '../ports.j
 import { editDistance, typoLimit } from './distance.js';
 import { HELP_FLAGS } from './help.js';
 import { menuKey, MENU_TTL_MS, MenuStore, type Pending } from './menu.js';
+import { formatReply } from './format.js';
 import { COMMANDS } from './table.js';
 import type { Call, CommandSpec } from './types.js';
 import { findSpec, helpText, isAllowed, NOT_AVAILABLE, usageReply } from './usage.js';
@@ -14,7 +15,7 @@ const LETTERS = ['A', 'B', 'C', 'D'];
 type Base = Omit<Call, 'args'>;
 
 function reply(text: string): CommandOutcome {
-  return { kind: 'reply', text };
+  return { kind: 'reply', text: formatReply(text, COMMANDS) };
 }
 
 /** Plain text goes to the assistant; a quoted warelay reply routes it to the conversation that produced that reply. */

@@ -172,7 +172,7 @@ test('command replies never forward or enter pending, and commands serialize beh
       ]);
       assert.deepEqual(sent.map(([, text]) => text), [
         'Reply to first question',
-        'Started chat 2 "Second topic". Send /chats to see all.',
+        'Started chat 2 "Second topic". Send `/chats` to see all.',
         'Reply to second question',
       ]);
       assert.deepEqual(await store.pendingMessages(), []);
@@ -298,7 +298,7 @@ test('WhatsApp inbound quote-routing, rawText command matching, and self-chat ec
       await inbound.drain();
       await app.idle();
       assert.equal(outboundMessages.length, 1);
-      assert.match(outboundMessages[0]?.text ?? '', /^\/help/);
+      assert.match(outboundMessages[0]?.text ?? "", /^\*Commands\*\n`\/help/);
 
       // 2. Alice starts chat #1 ("Answer 1", id wa-out-2), then switches to chat #2.
       ev.emit('messages.upsert', {
@@ -357,7 +357,7 @@ test('WhatsApp inbound quote-routing, rawText command matching, and self-chat ec
       await app.idle();
 
       assert.equal(assistantCalls.length, 2);
-      assert.match(outboundMessages.at(-1)?.text ?? '', /\[1\] Untitled.*\[2\] Second \(active\)/s);
+      assert.match(outboundMessages.at(-1)?.text ?? '', /\*\[1\]\* Untitled.*\*\[2\]\* Second \*\(active\)\*/s);
     } finally {
       await app.close();
     }

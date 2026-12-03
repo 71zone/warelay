@@ -28,7 +28,7 @@ export function usageReply(spec: CommandSpec, can: Can, key: string | null): str
 /** `/help <command>`: usage lines, one example, and the alias. */
 export function helpText(spec: CommandSpec, can: Can): string {
   const example = spec.examples.find(line => isAllowed(line.needs ?? spec.needs, can));
-  const parts = [`${spec.summary}.`, ...usageLines(spec, can, null)];
+  const parts = [`**${spec.summary.charAt(0).toUpperCase()}${spec.summary.slice(1)}**`, ...usageLines(spec, can, null)];
   if (example) parts.push(`Example: ${example.text}`);
   if (spec.aliases.length) parts.push(`Short form: ${spec.aliases.map(alias => `/${alias}`).join(' ')}`);
   return parts.join('\n');
@@ -37,5 +37,5 @@ export function helpText(spec: CommandSpec, can: Can): string {
 /** `/help`: one line per command the contact may use. */
 export function commandList(table: readonly CommandSpec[], can: Can): string {
   const lines = table.filter(spec => isAllowed(spec.needs, can)).map(spec => `${spec.synopsis} - ${spec.summary}`);
-  return `${lines.join('\n')}\nSend /help <command> for usage.`;
+  return `**Commands**\n${lines.join('\n')}\nSend /help <command> for usage.`;
 }

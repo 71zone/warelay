@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { handleCommand, MenuStore } from '../src/core/commands/index.js';
+import { COMMANDS, handleCommand, MenuStore } from '../src/core/commands/index.js';
+import { formatReply } from '../src/core/commands/format.js';
 import {
   CAPABILITIES, OWNER_ONLY_CAPABILITIES,
   type Capability, type CommandContext, type CommandOutcome, type CommandServices,
@@ -96,7 +97,7 @@ function fixture(): Fixture {
 const FORWARD: CommandOutcome = { kind: 'forward' };
 function replyText(outcome: CommandOutcome): string {
   assert.equal(outcome.kind, 'reply', `expected a reply, got ${JSON.stringify(outcome)}`);
-  return outcome.kind === 'reply' ? outcome.text : '';
+  return outcome.kind === 'reply' ? outcome.text.replace(/\*\*|`/g, '') : '';
 }
 const asBoss = { contact: boss, ownerChat: true };
 
@@ -130,7 +131,7 @@ test('help hides commands and subcommands the contact lacks, including when aske
   const project = replyText(await send('/help project'));
   assert.doesNotMatch(project, /link|assign|\[contact\]/);
   assert.match(project, /Example:/);
-  assert.match(replyText(await send('/help', { contact: guest })), /^\/help/);
+  assert.match(replyText(await send('/help', { contact: guest })), /^Commands\n\/help/);
   assert.doesNotMatch(replyText(await send('/help', { contact: guest })), /\/switch/);
   const owner = replyText(await send('/help project', asBoss));
   assert.match(owner, /link <n> <assistant> <link>/);
@@ -366,4 +367,18 @@ test('a quoted warelay reply routes plain text to its conversation only when the
   assert.deepEqual(await send('and then?', { quotedReplyId: 'unknown' }), FORWARD);
   assert.deepEqual(await send('and then?', { quotedReplyId: 'reply-2', contact: guest }), FORWARD);
   assert.deepEqual(await send('/zzzzzz', { quotedReplyId: 'reply-2' }), { kind: 'forward', conversation: 2 });
+});
+
+test('replies mark commands as code and labels as bold, once, and keep prose outside the code', async () => {
+  const { send } = fixture();
+  const raw = (await send('/help switch', { contact: trusted }));
+  assert.equal(raw.kind, 'reply');
+  const text = raw.kind === 'reply' ? raw.text : '';
+  assert.match(text, /^\*\*Make a chat active\*\*\n`\/switch <n\|name>`/);
+  assert.match(text, /\*\*Example:\*\* `\/switch 2`/);
+  const list = await send('/help', { contact: trusted });
+  const listed = list.kind === 'reply' ? list.text : '';
+  assert.match(listed, /^\*\*Commands\*\*\n`\/help \[command\]` - /);
+  assert.match(listed, /Send `\/help <command>` for usage\.$/);
+  assert.equal(formatReply(listed, COMMANDS), listed);
 });
