@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.2.0](https://github.com/71zone/warelay/compare/warelay-v1.1.1...warelay-v1.2.0) (2026-12-03)
+
+
+### Features
+
+* choose the assistant per contact with /model, label every reply, drop automatic fallback ([6766e57](https://github.com/71zone/warelay/commit/6766e577c84209ba2f840a8feb876c0e3014a639))
+* conversations, projects, policy and WhatsApp commands ([3534517](https://github.com/71zone/warelay/commit/35345179c7a44e5e6f2c53826ae9ea993bb3d0c5))
+* format command replies with code spans and bold labels ([c4f0bda](https://github.com/71zone/warelay/commit/c4f0bdaad9d4b6ffadd1009797e6ef18126f6b28))
+* saving the assistants screen clears every assistant pause ([665f7d0](https://github.com/71zone/warelay/commit/665f7d052b0a95f567ea4302cd7c86fd5630989d))
+
+
+### Bug Fixes
+
+* a not-ready assistant pauses for 3 minutes and is not shown as limited ([eef150b](https://github.com/71zone/warelay/commit/eef150b80ed56a071e62c2bbcb8da791b31ee1e6))
+* read Claude replies from the current page layout ([1e9a7fd](https://github.com/71zone/warelay/commit/1e9a7fdb293bed72d10c3bf4dccf171130ab001e))
+* show chat menus as [A] letters and lists as [1] numbers, never both ([e0baee2](https://github.com/71zone/warelay/commit/e0baee2b5cf79ac063fc3f28b4decbcf05b8e2af))
+* show the BrowserOS script error instead of a generic rejection ([539101f](https://github.com/71zone/warelay/commit/539101f65654daf96907ef407342f259320c356c))
+
 ## [1.1.1](https://github.com/71zone/warelay/compare/warelay-v1.1.0...warelay-v1.1.1) (2026-12-01)
 
 
