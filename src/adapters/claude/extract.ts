@@ -8,7 +8,7 @@ import { locateTurn } from './dom.js';
  * `data-wab-shot="<id>"` (listed in `shots`), so the later byte-transfer and screenshot scripts can find them.
  *
  * DOM facts it relies on (Claude's renderer, observed live):
- * - Prose is every `[data-perf-reply-text]` inside the assistant message, holding plain p/h1-h6/ul/ol/li/blockquote/hr/table/pre elements (headings carry
+ * - Prose is every `[data-perf-reply-text]` inside the assistant message (newer pages use `[data-reply-words]` instead), holding plain p/h1-h6/ul/ol/li/blockquote/hr/table/pre elements (headings carry
  *   `aria-level`, not a matching tag level); inline code is `code`, links are `a[href]`.
  * - A code block is `<div data-not-prose><div role="group" aria-label="<localized> python">` with a copy button, a language label div and `pre > code.language-python`;
  *   the language label is also in the code's class. The group's `aria-label` is localized, so only `role="group"` around a `pre` marks it.
@@ -18,7 +18,8 @@ import { locateTurn } from './dom.js';
 export const claudeExtractionScript = markdownExtractionScript({
   locate: locateTurn,
   roots: String.raw`if (!assistant) return result;
-  const roots = Array.from(assistant.querySelectorAll('[data-perf-reply-text]'));
+  const perf = Array.from(assistant.querySelectorAll('[data-perf-reply-text]'));
+  const roots = perf.length ? perf : Array.from(assistant.querySelectorAll('[data-reply-words]'));
   result.text = roots.map(node => node.innerText || '').join('\n\n').replace(/[\uE000-\uF8FF]/g, '').trim();`,
   skip: String.raw`[hidden],[aria-hidden="true"],style,script,svg,button,[role="status"]`,
   blocks: String.raw`pre,[role="group"]`,

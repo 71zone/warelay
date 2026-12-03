@@ -23,16 +23,26 @@ const TURN_ID = String.raw`/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i`;
 export const locateTurn = String.raw`
   const list = Array.from(document.querySelectorAll('[data-testid="transcript-list"]')).at(-1) || document;
   const uuidOf = (node) => (${TURN_ID}.exec(node.id || '') || [])[0] || null;
+  const turnKeyOf = (node) => (node.getAttribute('data-turn-key') || '').replace(/-hub-reply$/, '');
   const users = Array.from(list.querySelectorAll('[data-testid="user-message"]'));
-  const user = targetUserId ? users.find(node => uuidOf(node) === targetUserId) : users.at(-1);
-  const userId = user ? uuidOf(user) : null;
-  const row = user ? user.closest('[data-testid="transcript-row"]') : null;
-  let assistant = userId ? Array.from(list.querySelectorAll('[data-testid="assistant-message"]')).find(node => (node.getAttribute('data-turn-key') || '').startsWith(userId)) || null : null;
+  const assistants = Array.from(list.querySelectorAll('[data-testid="assistant-message"]'));
+  let user = targetUserId ? users.find(node => uuidOf(node) === targetUserId) : users.at(-1);
+  let assistant = targetUserId ? assistants.find(node => turnKeyOf(node) === targetUserId) || null : null;
+  if (!user && assistant) {
+    const assistantRow = assistant.closest('[data-testid="transcript-row"]');
+    for (let sibling = assistantRow && assistantRow.previousElementSibling; sibling && !user; sibling = sibling.previousElementSibling) user = sibling.querySelector('[data-testid="user-message"]');
+  }
+  let row = user ? user.closest('[data-testid="transcript-row"]') : null;
+  if (!assistant && user) {
+    const userKey = uuidOf(user);
+    assistant = userKey ? assistants.find(node => (node.getAttribute('data-turn-key') || '').startsWith(userKey)) || null : null;
+  }
   if (!assistant && row) {
     for (let sibling = row.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
       if (sibling.matches('[data-testid="transcript-row"]')) { assistant = sibling.querySelector('[data-testid="assistant-message"]'); break; }
     }
   }
+  const userId = (user && uuidOf(user)) || (assistant ? turnKeyOf(assistant) || null : null);
 `;
 
 /**
@@ -51,7 +61,8 @@ export const locateTurn = String.raw`
  */
 export const claudeInspectionScript = String.raw`(targetUserId) => {
   ${locateTurn}
-  const replies = assistant ? Array.from(assistant.querySelectorAll('[data-perf-reply-text]')) : [];
+  const replyNodes = (selector) => assistant ? Array.from(assistant.querySelectorAll(selector)) : [];
+  const replies = replyNodes('[data-perf-reply-text]').length ? replyNodes('[data-perf-reply-text]') : replyNodes('[data-reply-words]');
   const text = replies.map(node => node.innerText || '').join('\n\n').replace(/[\uE000-\uF8FF]/g, '').trim();
   const media = replies.some(node => !!node.querySelector('img'));
   const stopping = !!document.querySelector('[data-testid="chat-input-stop"]');
@@ -61,7 +72,7 @@ export const claudeInspectionScript = String.raw`(targetUserId) => {
   const limitPattern = new RegExp(${JSON.stringify(claudeLimitSource)}, 'i');
   const clean = (value) => (value || '').replace(/\s+/g, ' ').trim();
   const relevant = (node) => {
-    if (node.closest('[data-perf-reply-text],[data-testid="chat-input"]')) return false;
+    if (node.closest('[data-perf-reply-text],[data-reply-words],[data-testid="chat-input"]')) return false;
     return !node.closest('[data-testid="transcript-list"]') || (!!targetUserId && !!assistant && assistant.contains(node));
   };
   const textsOf = (selector) => Array.from(document.querySelectorAll(selector)).filter(relevant).map(node => clean(node.textContent)).filter(value => value && value.length <= 400);
