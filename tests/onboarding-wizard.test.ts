@@ -40,7 +40,7 @@ test('the journey connects WhatsApp, saves the first contact paused with its own
   await withConfig(async config => {
     const outcome = await run(config, [signedIn, ...chooseAlice, [/Project number/, '1'], [/Lifetime \(/, '12h'], [/Turn on automatic replies/, '']], { contacts: [alice], projects: [aliceProject] });
     const route = outcome.routes.route(alice.id);
-    assert.deepEqual([route?.enabled, route?.refs.chatgpt?.projectRef, route?.conversationTtlMinutes], [false, projectA, 720]);
+    assert.deepEqual([route?.enabled, route && outcome.routes.projectRef(route, 'chatgpt'), route?.conversationTtlMinutes], [false, projectA, 720]);
     assert.deepEqual([outcome.running, outcome.armed, outcome.sent], [false, false, []]);
     assert.equal(outcome.marker?.stage, 'complete');
   });
@@ -71,7 +71,7 @@ test('rerunning setup pauses forwarding and never switches on contacts that were
 
     const configured = await run(config, [...chooseAlice, [/Project number/, '1'], [/Lifetime \(/, '']], { contacts: [alice, bob], projects: [aliceProject] }, 'contact');
     assert.deepEqual([configured.running, configured.armed], [false, false]);
-    assert.deepEqual([configured.routes.route(alice.id)?.enabled, configured.routes.route(alice.id)?.refs.chatgpt?.projectRef], [false, projectA]);
+    assert.deepEqual([configured.routes.route(alice.id)?.enabled, configured.routes.projectRef(configured.routes.route(alice.id)!, 'chatgpt')], [false, projectA]);
     assert.equal(configured.routes.route(bob.id)?.enabled, true);
     assert.equal(configured.marker?.stage, 'complete');
   });

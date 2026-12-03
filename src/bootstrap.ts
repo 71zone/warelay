@@ -1,11 +1,14 @@
 import { join } from 'node:path';
+import { createWorkspaceProvisioner } from './adapters/browseros/provisioner.js';
 import { createChatGPT } from './adapters/chatgpt/chatgpt.js';
 import { createClaude } from './adapters/claude/claude.js';
 import { createGemini } from './adapters/gemini/gemini.js';
 import { createJsonStatePersistence } from './adapters/storage/json-state.js';
+import { createPolicyStore } from './adapters/storage/policy-file.js';
 import { createWhatsApp } from './adapters/whatsapp/whatsapp.js';
 import { Application } from './core/application.js';
 import { createFallbackAssistant } from './core/fallback.js';
+import { POLICY_FILE } from './core/policy.js';
 import { RoutingState } from './core/state.js';
 import type { LoadedConfig } from './infrastructure/config.js';
 import { routeConsoleOutput } from './infrastructure/console-output.js';
@@ -28,20 +31,39 @@ export async function createApplication(config: LoadedConfig, options: { notBefo
   const endpoint = config.browserMcpUrl;
   const adapters = [createChatGPT({ endpoint, logger, media }), createClaude({ endpoint, logger, media }), createGemini({ endpoint, logger, media, options: optionsOf('gemini') })];
   const store = routing = await RoutingState.load(createJsonStatePersistence(config.dataDir), Object.fromEntries(adapters.map(adapter => [adapter.id, adapter.references])));
-  const assistant = createFallbackAssistant({ adapters, port: store, logger });
-  const channel = createWhatsApp({
-    authDir: join(config.dataDir, 'whatsapp'), logger, media,
-    onMessage: message => application?.receive(message),
-    onStatus: status => application?.setChannelStatus(status),
-    onUpdate: () => application?.emit('change'),
-    onIdentity: alias => { void application?.linkIdentity(alias).catch(error => logger(error instanceof Error ? error.message : String(error))); },
-    onQr: payload => application?.emit('qr', payload),
-    notBeforeSeconds: options.notBeforeSeconds,
-    forwarding: { isEnabled: contactId => store.route(contactId)?.enabled === true, isDelivered: (contactId, messageId) => store.hasDelivery(contactId, messageId) },
+  const policy = createPolicyStore({
+    path: join(config.dataDir, POLICY_FILE),
+    onChange: error => { if (error) logger(`Policy file error (keeping previous policy): ${error}`); },
   });
-  for (const alias of channel.identities()) await store.linkIdentity(alias);
-  application = new Application({ configPath: config.path, channelName: 'WhatsApp' }, store, channel, assistant);
-  return application;
+  await policy.start();
+  try {
+    const provisioner = createWorkspaceProvisioner({ endpoint, logger });
+    const assistant = createFallbackAssistant({ adapters, port: store, logger });
+    const channel = createWhatsApp({
+      authDir: join(config.dataDir, 'whatsapp'), logger, media,
+      onMessage: message => { void application?.receive(message); },
+      onStatus: status => application?.setChannelStatus(status),
+      onUpdate: () => application?.emit('change'),
+      onIdentity: alias => { void application?.linkIdentity(alias).catch(error => logger(error instanceof Error ? error.message : String(error))); },
+      onQr: payload => application?.emit('qr', payload),
+      notBeforeSeconds: options.notBeforeSeconds,
+      forwarding: {
+        isEnabled: contactId => store.route(contactId)?.enabled === true,
+        isDelivered: (contactId, messageId) => store.hasDelivery(contactId, messageId),
+        isOwnReply: (contactId, messageId) => store.conversationOfReply(contactId, messageId) !== undefined,
+      },
+    });
+    for (const alias of channel.identities()) await store.linkIdentity(alias);
+    application = new Application(
+      { configPath: config.path, channelName: 'WhatsApp' },
+      store, channel, assistant,
+      { policy, provisioner, ownerContact: channel.ownId?.() ?? undefined, stop: () => policy.stop() },
+    );
+    return application;
+  } catch (error) {
+    policy.stop();
+    throw error;
+  }
 }
 
 export interface OpenRuntimeOptions {

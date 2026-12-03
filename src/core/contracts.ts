@@ -29,10 +29,18 @@ export type ReplyBlock =
 export interface IncomingMessage {
   id: string;
   contact: Contact;
-  /** Message text or media caption; empty when the message is attachments only. */
+  /** Message text or media caption (may include a quoted-message prefix); empty when the message is attachments only. */
   text: string;
+  /** Message text or media caption without any quote prefix, used for command matching. */
+  rawText?: string;
+  /** Message id of the message this one quotes, if any. */
+  quotedReplyId?: string;
+  /** True when the message was authored by this account itself (for example in the owner's self-chat). */
+  fromMe?: boolean;
   /** Downloaded media (for example photos) sent with the message; already saved under the MediaStore directory. */
   attachments: Attachment[];
+  /** Number of the conversation the message is addressed to (a quoted reply, or a command's choice). Absent: the contact's active conversation. */
+  conversation?: number;
   /** Marks the message as read in the messaging provider. Closes over provider-owned receipt data only. */
   acknowledge: () => Promise<void>;
 }
@@ -43,13 +51,15 @@ export interface MessagingAdapter {
   chats(): RecentChat[];
   identities(): IdentityAlias[];
   hasSavedSession(): boolean;
+  /** Canonical contact id of this account itself, when paired; null before pairing. */
+  ownId?(): string | null;
   /** Resolves user input (for example a phone number) to a direct contact; throws a user-readable error for unusable input. */
   resolveContact(input: string): Contact;
   /**
    * Delivers a rendered reply as one or more messages, in order. Throws NotSentError only when nothing at all was sent; once any part has
-   * gone out, failures are reported as other errors because repeating the call would duplicate that part.
+   * gone out, failures are reported as other errors because repeating the call would duplicate that part. Resolves to the ids of the messages sent, in order.
    */
-  sendReply(contactId: string, blocks: ReplyBlock[]): Promise<void>;
+  sendReply(contactId: string, blocks: ReplyBlock[]): Promise<string[]>;
 }
 export interface Project { name: string; ref: string }
 /** Registry id of an assistant provider (see providers.ts). Providers are interchangeable: nothing in core assumes a fixed set. */

@@ -1,6 +1,6 @@
 import type { Application } from '../../core/application.js';
 import { formatConversationTtl } from '../../core/duration.js';
-import { conversationLifecycle, slotOf } from '../../core/state.js';
+import { conversationLifecycle } from '../../core/state.js';
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
@@ -69,8 +69,8 @@ export function buildState(application: Application, now = Date.now()): StateVie
       enabled: route?.enabled === true,
       hasRoute: route !== undefined,
       error: route?.error ? publicMessage(route.error, 'Forwarding stopped.') : null,
-      projectRef: route ? slotOf(route, order[0] ?? '').projectRef : null,
-      projectRefs: Object.fromEntries(order.map(id => [id, route ? slotOf(route, id).projectRef : null])),
+      projectRef: application.projectRef(route, order[0] ?? ''),
+      projectRefs: Object.fromEntries(order.map(id => [id, application.projectRef(route, id)])),
       ttlMinutes,
       ttl: formatConversationTtl(ttlMinutes),
       conversation: { active: conversationRef !== null, startedAt, expiresAt, expired },

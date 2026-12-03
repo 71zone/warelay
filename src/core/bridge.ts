@@ -23,6 +23,7 @@ function failureNotice(assistantName: string, replied: boolean, detail: string):
 
 export class Bridge {
   private queue: Promise<void> = Promise.resolve();
+  private readonly contactQueues = new Map<string, Promise<void>>();
   private replaying: Promise<void> = Promise.resolve();
   private armed = false;
   private readonly pendingReceipts = new Set<Promise<void>>();
@@ -37,6 +38,11 @@ export class Bridge {
     await this.queue;
     await Promise.allSettled([...this.pendingReceipts]);
   }
+  /** Waits for any replaying or in-flight delivery of `contactId` so commands never mutate a conversation mid-delivery. */
+  async contactIdle(contactId: string): Promise<void> {
+    await this.replaying;
+    await (this.contactQueues.get(this.store.canonicalId(contactId)) ?? Promise.resolve());
+  }
   /**
    * Accepts a message of an enabled contact while forwarding is on (or wanted: a bridge that stopped on an error is re-armed by the watchdog). The message is
    * written to the pending queue first and leaves it only when its delivery finishes, so a crash or restart before the reply cannot lose it (see replay).
@@ -44,24 +50,27 @@ export class Bridge {
   receive(message: IncomingMessage): void {
     if (!this.store.route(message.contact.id)?.enabled || !(this.armed || this.store.isRunning())) return;
     if (!message.text.trim() && message.attachments.length === 0) return;
-    const saved = this.store.addPending({ contactId: message.contact.id, messageId: message.id, text: message.text, attachments: message.attachments.map(attachment => ({ ...attachment })) });
-    this.enqueue(message, saved);
+    const conversation = this.store.conversationTarget(message.contact.id, message.conversation);
+    const saved = this.store.addPending({ contactId: message.contact.id, messageId: message.id, text: message.text, attachments: message.attachments.map(attachment => ({ ...attachment })), conversation });
+    this.enqueue(message, conversation, saved);
   }
   /**
    * Delivers what is still pending: messages accepted earlier whose delivery never finished (restart, crash, forwarding stopped on an error). Call it once
    * forwarding is armed. Entries the journal records as finished, older than 24 hours or whose files are gone are dropped. Several pending messages of one contact
-   * become one prompt, oldest first. Read receipts are not repeated for them.
+   * for the same conversation become one prompt, oldest first. Read receipts are not repeated for them.
    */
   replay(): void {
     this.replaying = this.replaying.then(() => this.replayPending()).catch(error => this.logger(`Could not replay unanswered messages: ${describe(error)}`));
   }
   private async replayPending(): Promise<void> {
-    const byContact = new Map<string, PendingMessage[]>();
+    const groups = new Map<string, PendingMessage[]>();
     for (const entry of await this.store.pendingMessages()) {
       if (this.active.has(`${entry.contactId}:${entry.messageId}`)) continue;
-      byContact.set(entry.contactId, [...byContact.get(entry.contactId) ?? [], entry]);
+      const group = JSON.stringify([entry.contactId, entry.conversation]);
+      groups.set(group, [...groups.get(group) ?? [], entry]);
     }
-    for (const [contactId, entries] of byContact) {
+    for (const entries of groups.values()) {
+      const contactId = entries[0]!.contactId;
       const route = this.store.route(contactId);
       if (!route?.enabled) continue;
       const usable: PendingMessage[] = [];
@@ -77,33 +86,40 @@ export class Bridge {
       if (!newest || !oldest) continue;
       let entry = newest;
       if (usable.length > 1) {
-        entry = { contactId, messageId: newest.messageId, text: usable.map(item => item.text).filter(text => text.length > 0).join('\n\n'), attachments: usable.flatMap(item => item.attachments), receivedAt: oldest.receivedAt };
+        entry = { contactId, messageId: newest.messageId, conversation: newest.conversation, text: usable.map(item => item.text).filter(text => text.length > 0).join('\n\n'), attachments: usable.flatMap(item => item.attachments), receivedAt: oldest.receivedAt };
         await this.store.combinePending(contactId, usable.map(item => item.messageId), entry);
       }
       this.logger(`Replaying ${usable.length} unanswered message${usable.length === 1 ? '' : 's'} from ${route.name}.`);
-      this.enqueue({ id: entry.messageId, contact: { id: contactId, name: route.name }, text: entry.text, attachments: entry.attachments, acknowledge: async () => {} }, Promise.resolve());
+      this.enqueue({ id: entry.messageId, contact: { id: contactId, name: route.name }, text: entry.text, attachments: entry.attachments, acknowledge: async () => {} }, entry.conversation, Promise.resolve());
     }
-    if (byContact.size === 0) this.logger('Checked for unanswered messages: none pending.');
+    if (groups.size === 0) this.logger('Checked for unanswered messages: none pending.');
   }
-  private enqueue(message: IncomingMessage, saved: Promise<void>): void {
-    const key = `${this.store.canonicalId(message.contact.id)}:${message.id}`;
+  private enqueue(message: IncomingMessage, conversation: string | null, saved: Promise<void>): void {
+    const contactKey = this.store.canonicalId(message.contact.id);
+    const key = `${contactKey}:${message.id}`;
     this.active.add(key);
-    this.queue = this.queue.then(async () => {
-      try { await saved; await this.forward(message); }
+    const run = this.queue.then(async () => {
+      try { await saved; await this.forward(message, conversation); }
       finally { this.active.delete(key); }
     }).catch(error => {
       this.disarm();
       this.logger(`Bridge stopped forwarding: ${error instanceof Error ? error.message : String(error)}`);
+    }).finally(() => {
+      if (this.contactQueues.get(contactKey) === run) this.contactQueues.delete(contactKey);
     });
+    this.queue = run;
+    this.contactQueues.set(contactKey, run);
   }
-  private async forward(message: IncomingMessage): Promise<void> {
+  /** `recorded` is the conversation the message was addressed to when it was accepted; null lets the delivery pick the contact's active one. */
+  private async forward(message: IncomingMessage, recorded: string | null): Promise<void> {
     const { channelName } = this.names;
     const contactId = message.contact.id;
     if (!this.armed || !this.store.route(contactId)?.enabled) return;
     const key = `${contactId}:${message.id}`;
     if (!await this.store.claim(key, contactId)) { await this.store.removePending(contactId, message.id); return; }
-    const route = await this.store.refreshConversation(contactId);
-    if (!this.armed || !route?.enabled) { await this.store.finish(key, contactId, 'failed'); return; }
+    const resolved = await this.store.resolveConversation(contactId, recorded);
+    if (!this.armed || !resolved?.route.enabled) { await this.store.finish(key, contactId, 'failed'); return; }
+    const { route, conversation } = resolved;
     const started = performance.now();
     let accepted = false;
     let replied = false;
@@ -113,16 +129,16 @@ export class Bridge {
     try {
       this.logger(`Forwarding a message from ${route.name}.`);
       const response = await this.retryUnsent(route.name, () => nameOf(), () => this.assistant.reply({
-        refs: route.refs,
-        history: this.store.turns(contactId),
+        refs: this.store.providerRefs(contactId, conversation.id),
+        history: this.store.turns(contactId, conversation.id),
         text: message.text,
         attachments: message.attachments,
         onProvider: next => { provider = next; },
-        onConversation: (next, ref) => this.store.conversation(contactId, next, ref),
+        onConversation: (next, ref) => this.store.conversation(contactId, conversation.id, next, ref),
         onSubmitted: async submittedBy => {
           accepted = true;
           provider = submittedBy;
-          await this.remember(contactId, { role: 'user', provider: submittedBy, text: message.text || '[attachment]' });
+          await this.remember(contactId, conversation.id, { role: 'user', provider: submittedBy, text: message.text || '[attachment]' });
           const receiptStarted = performance.now();
           this.logger(`${nameOf()} accepted the message from ${route.name} after ${Math.round(receiptStarted - started)}ms; sending ${channelName} read receipt.`);
           const receipt = (async () => {
@@ -141,14 +157,15 @@ export class Bridge {
       provider = response.provider;
       const assistantName = nameOf();
       this.logger(`${assistantName} reply ready for ${route.name} after ${Math.round(performance.now() - started)}ms.`);
-      await this.store.conversation(contactId, response.provider, response.conversationRef);
+      await this.store.conversation(contactId, conversation.id, response.provider, response.conversationRef);
       const blocks = response.blocks ?? [{ type: 'markdown' as const, text: response.text }];
       if (!response.text.trim() && !blocks.some(block => block.type === 'attachment')) throw new Error(`${assistantName} returned an empty response.`);
-      await this.remember(contactId, { role: 'assistant', provider: response.provider, text: response.text });
+      await this.remember(contactId, conversation.id, { role: 'assistant', provider: response.provider, text: response.text });
       if (!this.armed || !this.store.route(contactId)?.enabled) throw new Error(`Forwarding paused before reply delivery. Response remains in ${assistantName}.`);
       const sendStarted = performance.now();
       this.logger(`Sending ${channelName} reply to ${route.name}.`);
-      await this.retryUnsent(route.name, () => channelName, () => this.channel.sendReply(contactId, blocks));
+      const sentIds = await this.retryUnsent(route.name, () => channelName, () => this.channel.sendReply(contactId, blocks));
+      await this.rememberReplies(contactId, conversation.id, sentIds);
       await this.store.finish(key, contactId, 'done');
       this.logger(`Reply sent to ${route.name}; ${channelName} send ${Math.round(performance.now() - sendStarted)}ms, total ${Math.round(performance.now() - started)}ms.`);
     } catch (error) {
@@ -172,9 +189,14 @@ export class Bridge {
     }
   }
   /** Keeps a turn for provider handoff. A log that cannot be written never fails a message. */
-  private async remember(contactId: string, turn: Parameters<RoutingState['recordTurn']>[1]): Promise<void> {
-    try { await this.store.recordTurn(contactId, turn); }
+  private async remember(contactId: string, conversationId: string, turn: Parameters<RoutingState['recordTurn']>[2]): Promise<void> {
+    try { await this.store.recordTurn(contactId, conversationId, turn); }
     catch (error) { this.logger(`Could not save the recent conversation for handoff: ${describe(error)}`); }
+  }
+  /** Keeps the ids of the messages sent for a conversation, so a quoted reply can be routed back to it. Never fails a delivered message. */
+  private async rememberReplies(contactId: string, conversationId: string, ids: readonly string[]): Promise<void> {
+    try { await this.store.recordReplyIds(contactId, conversationId, ids); }
+    catch (error) { this.logger(`Could not remember which messages answered this conversation: ${describe(error)}`); }
   }
   /**
    * Tells the contact, once, that their message got no answer. Not retried (a retry loop would repeat the notice) and never for a deliberate pause. Its own failure

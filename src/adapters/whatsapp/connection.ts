@@ -1,6 +1,8 @@
-import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, useMultiFileAuthState } from "@whiskeysockets/baileys";
-import type { BaileysEventMap, WASocket } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, jidNormalizedUser, useMultiFileAuthState } from "@whiskeysockets/baileys";
+import type { AuthenticationCreds, BaileysEventMap, WASocket } from "@whiskeysockets/baileys";
+import { readFileSync } from "node:fs";
 import { chmod, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { pino } from "pino";
 import type { Logger } from "../../core/contracts.js";
 import type { DirectorySaver } from "./autosave.js";
@@ -21,10 +23,26 @@ export interface LinkState {
   open: boolean;
   /** First Unix second whose messages of chats that are not forwarded count as new; earlier ones are history. Enabled chats ignore it (see Inbound). See catchUpCutoff. */
   cutoffSeconds: number;
+  /** Canonical JID of this WhatsApp account itself (the owner's own number), when paired. */
+  ownId: string | null;
 }
 
 export function createLinkState(): LinkState {
-  return { socket: null, open: false, cutoffSeconds: 0 };
+  return { socket: null, open: false, cutoffSeconds: 0, ownId: null };
+}
+
+function readSavedMe(authDir: string): { id?: string; lid?: string } | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(authDir, "creds.json"), "utf8"));
+    if (typeof parsed !== "object" || parsed === null || !("me" in parsed)) return undefined;
+    const me = (parsed as { me?: unknown }).me;
+    if (typeof me !== "object" || me === null) return undefined;
+    const id = "id" in me && typeof me.id === "string" ? me.id : undefined;
+    const lid = "lid" in me && typeof me.lid === "string" ? me.lid : undefined;
+    return id ? { id, lid } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface ConnectionOptions {
@@ -69,6 +87,13 @@ export function createConnection(options: ConnectionOptions): Connection {
   const pendingSaves = new Set<Promise<void>>();
   let ready: { resolve: () => void; reject: (error: Error) => void } | null = null;
 
+  function recordOwnIdentity(me: { id?: string; lid?: string } | undefined): void {
+    if (!me?.id) return;
+    if (me.lid) ingest.learnMapping(me.id, me.lid);
+    link.ownId = ingest.canonicalJid(jidNormalizedUser(me.id));
+  }
+  recordOwnIdentity(readSavedMe(authDir));
+
   function settleReady(error?: Error): void {
     const current = ready;
     ready = null;
@@ -112,6 +137,7 @@ export function createConnection(options: ConnectionOptions): Connection {
 
   function handleLoggedOut(): void {
     finished = true;
+    link.ownId = null;
     teardownSocket();
     onStatus("logged-out");
     saver.cancel();
@@ -172,6 +198,7 @@ export function createConnection(options: ConnectionOptions): Connection {
   function handleOpen(current: WASocket): void {
     link.open = true;
     everOpened = true;
+    recordOwnIdentity(current.user);
     markAlive();
     watermarkTimer ??= setInterval(markAlive, WATERMARK_INTERVAL_MS).unref();
     attempts = 0;
@@ -185,7 +212,9 @@ export function createConnection(options: ConnectionOptions): Connection {
   function subscribe(current: WASocket, saveCreds: () => Promise<void>): () => void {
     const ev = current.ev;
 
-    const onCreds = (): void => {
+    const onCreds = (update: Partial<AuthenticationCreds>): void => {
+      if (update.me) recordOwnIdentity(update.me);
+      else if (current.user) recordOwnIdentity(current.user);
       const save = saveCreds()
         .catch((error: unknown) => {
           logger(`Failed to save WhatsApp credentials: ${describeError(error)}`);
@@ -224,6 +253,7 @@ export function createConnection(options: ConnectionOptions): Connection {
   async function connect(): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
     await chmod(authDir, 0o700);
+    recordOwnIdentity(state.creds.me);
     // QR pairing leaves `registered` false; `me` is set once this device is linked.
     paired = Boolean(state.creds.me?.id) || everOpened;
     if (stopping || finished) return;

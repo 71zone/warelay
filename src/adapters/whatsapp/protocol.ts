@@ -1,5 +1,5 @@
 import { isJidBroadcast, isJidGroup, isJidStatusBroadcast, isLidUser, isPnUser, normalizeMessageContent } from "@whiskeysockets/baileys";
-import type { WAMessage } from "@whiskeysockets/baileys";
+import type { proto, WAMessage } from "@whiskeysockets/baileys";
 
 export function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -89,12 +89,20 @@ export function imageExtension(mimeType: string): string {
 /** Longest quoted passage forwarded with a reply; the rest is cut so one long quote cannot swamp the prompt. */
 const QUOTE_MAX_CHARS = 2000;
 
-/** The message this one replies to (WhatsApp quote), as plain text; "[photo]" and similar when the quoted message carried no text. */
-export function extractQuote(message: WAMessage): string | undefined {
+function quoteContext(message: WAMessage): proto.IContextInfo | undefined {
   const content = normalizeMessageContent(message.message);
   if (!content) return undefined;
-  const context = content.extendedTextMessage?.contextInfo ?? content.imageMessage?.contextInfo ?? content.documentMessage?.contextInfo ?? undefined;
-  const quoted = normalizeMessageContent(context?.quotedMessage);
+  return content.extendedTextMessage?.contextInfo ?? content.imageMessage?.contextInfo ?? content.documentMessage?.contextInfo ?? undefined;
+}
+
+/** WhatsApp stanza id of the message this one quotes, if any. */
+export function extractQuotedId(message: WAMessage): string | undefined {
+  return nonEmpty(quoteContext(message)?.stanzaId);
+}
+
+/** The message this one replies to (WhatsApp quote), as plain text; "[photo]" and similar when the quoted message carried no text. */
+export function extractQuote(message: WAMessage): string | undefined {
+  const quoted = normalizeMessageContent(quoteContext(message)?.quotedMessage);
   if (!quoted) return undefined;
   const text = quoted.conversation ?? quoted.extendedTextMessage?.text ?? quoted.imageMessage?.caption ?? quoted.documentMessage?.caption ?? quoted.videoMessage?.caption;
   const label = quoted.imageMessage ? "[photo]" : quoted.videoMessage ? "[video]" : quoted.audioMessage ? "[voice message]" : quoted.documentMessage ? "[document]" : quoted.stickerMessage ? "[sticker]" : undefined;

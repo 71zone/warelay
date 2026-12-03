@@ -1,78 +1,18 @@
-import { z } from 'zod';
-import type { AssistantReferencePolicy, AssistantSettings, Contact, IdentityAlias, ProviderId, Turn } from './contracts.js';
-import { DEFAULT_RETRIES_BEFORE_FALLBACK, LEGACY_PROVIDER, MAX_RETRIES_BEFORE_FALLBACK, providerName, providerOptionSpecs } from './providers.js';
+import { randomUUID } from 'node:crypto';
+import type { AssistantReferencePolicy, AssistantSettings, Contact, IdentityAlias, ProviderId, ProviderRefs, Turn } from './contracts.js';
+import { MAX_RETRIES_BEFORE_FALLBACK, providerName, providerOptionSpecs } from './providers.js';
+import {
+  DEFAULT_CONVERSATION_TTL_MINUTES, MAX_REPLY_IDS, MAX_TURN_CHARS, MAX_TURNS, OWNER_COUNTER_KEY,
+  emptyState, freeName, parseStored,
+  type Conversation, type ConversationRecord, type Delivery, type PendingMessage, type PersistedState, type ProjectRecord, type Route, type RouteRecord,
+} from './state-schema.js';
 
-export const DEFAULT_CONVERSATION_TTL_MINUTES = 1440;
-const CURRENT_VERSION = 3;
-/** Recent turns kept per contact for provider handoff, and the longest text kept per turn. */
-const MAX_TURNS = 16;
-const MAX_TURN_CHARS = 2000;
+export { DEFAULT_CONVERSATION_TTL_MINUTES, projectNameProblem, tidyName, MAX_NAME_CHARS } from './state-schema.js';
+export type { Conversation, ConversationRecord, Delivery, PendingMessage, PersistedState, ProjectRecord, Route } from './state-schema.js';
+
 /** A pending incoming message older than this is discarded: the answer would no longer be timely, and its photos are purged from the media store by then. */
 export const MAX_PENDING_AGE_MS = 24 * 60 * 60_000;
 
-const ttlSchema = z.number().int().positive().refine(minutes => Number.isSafeInteger(minutes * 60_000), 'Conversation lifetime is out of range.');
-const timestampSchema = z.number().int().nonnegative();
-const deliveryStatus = z.enum(['working', 'done', 'failed']);
-
-/** What a contact holds on one provider: its saved conversation (with the time it started), and the project new conversations start in. */
-const slotSchema = z.object({ conversationRef: z.string().min(1).nullable(), projectRef: z.string().min(1).nullable(), startedAt: timestampSchema.nullable() });
-const routeSchema = z.object({
-  contactId: z.string().min(1), name: z.string(), enabled: z.boolean(),
-  conversationTtlMinutes: ttlSchema.nullable(), error: z.string().nullable(),
-  refs: z.record(z.string().min(1), slotSchema),
-});
-const deliverySchema = z.object({ key: z.string(), contactId: z.string().min(1), status: deliveryStatus });
-const attachmentSchema = z.object({ kind: z.enum(['image', 'video', 'audio', 'document']), path: z.string().min(1), fileName: z.string(), mimeType: z.string() });
-/** An accepted incoming message of an enabled contact that has not been answered yet. `text` already carries any quote prefix; `messageId` is the id the delivery journal uses for it. */
-const pendingSchema = z.object({ contactId: z.string().min(1), messageId: z.string().min(1), text: z.string(), attachments: z.array(attachmentSchema), receivedAt: timestampSchema });
-const aliasesSchema = z.array(z.object({ alias: z.string().min(1), canonical: z.string().min(1) }));
-const turnSchema = z.object({ role: z.enum(['user', 'assistant']), provider: z.string().min(1), text: z.string(), at: timestampSchema });
-const settingsSchema = z.object({
-  providers: z.array(z.string().min(1)).min(1), retriesBeforeFallback: z.number().int().min(0).max(MAX_RETRIES_BEFORE_FALLBACK),
-  options: z.record(z.string().min(1), z.record(z.string().min(1), z.string())).default({}),
-});
-const stateSchema = z.object({
-  version: z.literal(CURRENT_VERSION), running: z.boolean(),
-  aliases: aliasesSchema,
-  routes: z.array(routeSchema), deliveries: z.array(deliverySchema),
-  settings: settingsSchema,
-  /** Epoch ms until which a provider is out of rotation (usage limit or repeated failure). */
-  limits: z.record(z.string().min(1), timestampSchema),
-  /** Text of each contact's last few turns, only so another provider can continue the conversation. Keyed by canonical contact id. */
-  turns: z.record(z.string().min(1), z.array(turnSchema)),
-  /** Incoming messages of enabled contacts held until they are answered (or fail), so none is lost to a crash or restart. Absent in files written before it existed. */
-  pending: z.array(pendingSchema).default([]),
-});
-
-/** Version 2 held one conversation and project per contact, all on ChatGPT. It is read, never written. */
-const stateV2Schema = z.object({
-  version: z.literal(2), running: z.boolean(), aliases: aliasesSchema,
-  routes: z.array(z.object({
-    contactId: z.string().min(1), name: z.string(), enabled: z.boolean(),
-    conversationRef: z.string().min(1).nullable(), projectRef: z.string().min(1).nullable(),
-    conversationTtlMinutes: ttlSchema.nullable(), conversationStartedAt: timestampSchema.nullable(), error: z.string().nullable(),
-  })),
-  deliveries: z.array(deliverySchema),
-});
-
-/** Version 1 was the WhatsApp/ChatGPT-only shape. It is read, never written. */
-const legacyStateSchema = z.object({
-  version: z.literal(1), running: z.boolean().default(true),
-  aliases: z.array(z.object({ lid: z.string().regex(/^\d+@lid$/), pn: z.string().regex(/^\d+@s\.whatsapp\.net$/) })).default([]),
-  routes: z.array(z.object({
-    jid: z.string(), name: z.string(), enabled: z.boolean(), conversationUrl: z.string().url().nullable(), error: z.string().nullable(),
-    projectUrl: z.string().nullable().default(null),
-    conversationTtlMinutes: ttlSchema.nullable().default(DEFAULT_CONVERSATION_TTL_MINUTES),
-    conversationStartedAt: timestampSchema.nullable().default(null),
-  })),
-  deliveries: z.array(z.object({ key: z.string(), jid: z.string(), status: deliveryStatus })),
-});
-
-export type Route = z.infer<typeof routeSchema>;
-export type ProviderSlot = z.infer<typeof slotSchema>;
-export type Delivery = z.infer<typeof deliverySchema>;
-export type PendingMessage = z.infer<typeof pendingSchema>;
-export type PersistedState = z.infer<typeof stateSchema>;
 /** Storage port. `read` returns the raw stored document or undefined when nothing is stored yet; `write` replaces it atomically. */
 export interface StatePersistence {
   read(): Promise<unknown | undefined>;
@@ -81,64 +21,27 @@ export interface StatePersistence {
 /** Reference validation per provider id. Every provider that may appear in saved state must be listed. */
 export type ProviderReferences = Readonly<Record<ProviderId, AssistantReferencePolicy>>;
 
-const emptySlot = (): ProviderSlot => ({ conversationRef: null, projectRef: null, startedAt: null });
-/** The contact's slot on `provider`; an empty one when it holds nothing there. */
-export function slotOf(route: Pick<Route, 'refs'>, provider: ProviderId): ProviderSlot { return route.refs[provider] ?? emptySlot(); }
-/** True when the contact has a saved conversation on any provider. */
-export function hasConversation(route: Pick<Route, 'refs'>): boolean { return Object.values(route.refs).some(slot => slot.conversationRef !== null); }
-/** The slot to show for a contact: the first provider in `order` that holds a conversation, else the first provider (the primary) with its empty or project-only slot. */
-export function currentSlot(route: Pick<Route, 'refs'>, order: readonly ProviderId[]): { provider: ProviderId; slot: ProviderSlot } {
-  const provider = order.find(id => slotOf(route, id).conversationRef !== null) ?? order[0] ?? '';
-  return { provider, slot: slotOf(route, provider) };
+/** A refused change whose message is a plain sentence a WhatsApp user can read. Any other error is a fault and is never shown as is. */
+export class StateRuleError extends Error {}
+
+/** The contact's active conversation, if it has one. */
+export function activeConversation<T extends Pick<Conversation, 'state'>>(route: { conversations: T[] }): T | undefined {
+  return route.conversations.find(conversation => conversation.state === 'active');
 }
-/** A contact's saved conversation for display: the one on the first assistant that holds one, and when it expires under the contact's lifetime. */
+/** A contact's active conversation for display: the one on the first assistant that holds a saved reference, and when it expires under the contact's lifetime. */
 export function conversationLifecycle(route: Route | undefined, order: readonly ProviderId[], now: number): { ttlMinutes: number | null; conversationRef: string | null; provider: ProviderId; startedAt: number | null; expiresAt: number | null; expired: boolean } {
   const ttlMinutes = route ? route.conversationTtlMinutes : DEFAULT_CONVERSATION_TTL_MINUTES;
-  const held = route ? currentSlot(route, order) : null;
-  const conversationRef = held?.slot.conversationRef ?? null;
-  const startedAt = held?.slot.startedAt ?? null;
-  const expiresAt = conversationRef && ttlMinutes !== null && startedAt !== null ? startedAt + ttlMinutes * 60_000 : null;
-  return { ttlMinutes, conversationRef, provider: held?.provider ?? '', startedAt, expiresAt, expired: expiresAt !== null && now >= expiresAt };
-}
-const defaultSettings = (): AssistantSettings => ({ providers: [LEGACY_PROVIDER], retriesBeforeFallback: DEFAULT_RETRIES_BEFORE_FALLBACK, options: {} });
-
-function describe(error: z.ZodError): string {
-  return error.issues.map(issue => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ');
+  const active = route && activeConversation(route);
+  const provider = order.find(id => active?.refs[id] !== undefined) ?? order[0] ?? '';
+  const conversationRef = active?.refs[provider] ?? null;
+  const startedAt = active && conversationRef ? active.startedAt : null;
+  const expiresAt = startedAt !== null && ttlMinutes !== null ? startedAt + ttlMinutes * 60_000 : null;
+  return { ttlMinutes, conversationRef, provider, startedAt, expiresAt, expired: expiresAt !== null && now >= expiresAt };
 }
 
-/** Validates a stored document and migrates it to the current version in memory. Never writes. */
-function parseStored(raw: unknown): PersistedState {
-  const version = typeof raw === 'object' && raw !== null && 'version' in raw ? raw.version : undefined;
-  try {
-    if (version === 1 || version === 2) {
-      let old: z.infer<typeof stateV2Schema>;
-      if (version === 1) {
-        const legacy = legacyStateSchema.parse(raw);
-        old = {
-          version: 2, running: legacy.running,
-          aliases: legacy.aliases.map(({ lid, pn }) => ({ alias: lid, canonical: pn })),
-          routes: legacy.routes.map(route => ({
-            contactId: route.jid, name: route.name, enabled: route.enabled,
-            conversationRef: route.conversationUrl, projectRef: route.projectUrl,
-            conversationTtlMinutes: route.conversationTtlMinutes, conversationStartedAt: route.conversationStartedAt, error: route.error,
-          })),
-          deliveries: legacy.deliveries.map(({ key, jid, status }) => ({ key, contactId: jid, status })),
-        };
-      } else old = stateV2Schema.parse(raw);
-      // Everything saved before providers existed belongs to ChatGPT.
-      return stateSchema.parse({
-        version: CURRENT_VERSION, running: old.running, aliases: old.aliases,
-        routes: old.routes.map(({ conversationRef, projectRef, conversationStartedAt, ...route }) => ({ ...route, refs: { [LEGACY_PROVIDER]: { conversationRef, projectRef, startedAt: conversationStartedAt } } })),
-        deliveries: old.deliveries, settings: defaultSettings(), limits: {}, turns: {}, pending: [],
-      });
-    }
-    if (version !== CURRENT_VERSION) throw new Error(`Unsupported saved state version ${String(version)}. This build reads versions 1 to ${CURRENT_VERSION}.`);
-    return stateSchema.parse(raw);
-  } catch (error) {
-    if (error instanceof z.ZodError) throw new Error(`Saved state is invalid: ${describe(error)}`);
-    throw error;
-  }
-}
+const holdsRefs = (conversation: Pick<Conversation, 'refs'>): boolean => Object.keys(conversation.refs).length > 0;
+const isEmpty = (conversation: ConversationRecord): boolean => !holdsRefs(conversation) && conversation.turns.length === 0 && conversation.replyIds.length === 0;
+const ownerCounterKey = (owner: string | null): string => owner ?? OWNER_COUNTER_KEY;
 
 function aliasMap(aliases: IdentityAlias[]): Map<string, string> {
   const map = new Map<string, string>();
@@ -159,50 +62,75 @@ export class RoutingState {
   }
 
   /**
-   * Reads, validates and (for legacy versions) migrates saved state entirely in memory. Nothing is written
+   * Reads, validates and (for older versions) migrates saved state entirely in memory. Nothing is written
    * unless every check passes, so a rejected load leaves the stored document byte-for-byte untouched.
-   * `references` lists every provider the saved state may mention; each gets a slot on every route.
+   * `references` lists every provider the saved state may mention.
    */
   static async load(persistence: StatePersistence, references: ProviderReferences, now: () => number = Date.now): Promise<RoutingState> {
     const raw = await persistence.read();
-    const data: PersistedState = raw === undefined
-      ? { version: CURRENT_VERSION, running: false, aliases: [], routes: [], deliveries: [], settings: defaultSettings(), limits: {}, turns: {}, pending: [] }
-      : parseStored(raw);
+    const baseline = now();
+    if (!Number.isSafeInteger(baseline) || baseline < 0) throw new Error('Clock returned an unusable timestamp.');
+    const data: PersistedState = raw === undefined ? emptyState() : parseStored(raw, baseline);
     const known = new Set(Object.keys(references));
     const unknown = (provider: string): Error => new Error(`Saved state mentions the assistant "${provider}", which this build does not provide.`);
     for (const provider of [...data.settings.providers, ...Object.keys(data.limits)]) if (!known.has(provider)) throw unknown(provider);
     if (new Set(data.settings.providers).size !== data.settings.providers.length) throw new Error('Saved state lists an assistant more than once.');
     const canonical = aliasMap(data.aliases);
-    const projects = new Map<string, string>();
-    const conversations = new Map<string, string>();
+    const ownerOf = (id: string): string => canonical.get(id) ?? id;
+    const byId = new Map<string, ProjectRecord>();
+    const claims = new Map<string, string>();
+    const numbers = new Set<string>();
+    const names = new Set<string>();
+    for (const project of data.projects) {
+      if (byId.has(project.id)) throw new Error(`Saved state has more than one project with the id ${project.id}.`);
+      byId.set(project.id, project);
+      const owner = ownerCounterKey(project.owner);
+      if (numbers.has(`${owner}\0${project.n}`)) throw new Error(`Saved state numbers two projects ${project.n} for the same owner.`);
+      numbers.add(`${owner}\0${project.n}`);
+      data.projectCounters[owner] = Math.max(data.projectCounters[owner] ?? 1, project.n + 1);
+      if (!project.retired) {
+        const key = `${owner}\0${project.name.toLowerCase()}`;
+        if (names.has(key)) throw new Error(`Saved state gives two active projects of one owner the name "${project.name}".`);
+        names.add(key);
+      }
+      for (const provider of Object.keys(project.links)) {
+        if (!known.has(provider)) throw unknown(provider);
+        const link = project.links[provider] = references[provider]!.normalizeProject(project.links[provider]!);
+        const claim = `${provider}\0${link}`;
+        if (claims.has(claim)) throw new Error(`Saved state links one workspace to more than one project (${link}). Fix the saved state before starting.`);
+        claims.set(claim, project.id);
+      }
+    }
     const seen = new Set<string>();
-    const baseline = now();
-    if (!Number.isSafeInteger(baseline) || baseline < 0) throw new Error('Clock returned an unusable timestamp.');
+    const saved = new Map<string, string>();
     for (const route of data.routes) {
       if (seen.has(route.contactId)) throw new Error(`Saved state has more than one route for ${route.contactId}.`);
       seen.add(route.contactId);
-      const owner = canonical.get(route.contactId) ?? route.contactId;
-      for (const provider of Object.keys(route.refs)) if (!known.has(provider)) throw unknown(provider);
-      for (const provider of known) {
-        const slot = route.refs[provider] ??= emptySlot();
-        const policy = references[provider]!;
-        if (slot.projectRef !== null) {
-          slot.projectRef = policy.normalizeProject(slot.projectRef);
-          const key = `${provider}\0${slot.projectRef}`;
-          const previous = projects.get(key);
-          if (previous !== undefined && previous !== owner) throw new Error(`Saved state assigns one project to more than one contact (${slot.projectRef}). Fix the saved state before starting.`);
-          projects.set(key, owner);
-        }
-        if (slot.conversationRef !== null) {
-          try { slot.conversationRef = policy.normalizeConversation(slot.conversationRef, slot.projectRef); }
+      const owner = ownerOf(route.contactId);
+      if (route.defaultProjectId !== null) {
+        const project = byId.get(route.defaultProjectId);
+        if (!project || project.retired || project.owner === null || ownerOf(project.owner) !== owner) throw new Error(`Saved state gives ${route.name} a default project it does not own or that is retired.`);
+      }
+      const numbered = new Set<number>();
+      let active = 0;
+      for (const conversation of route.conversations) {
+        if (numbered.has(conversation.n)) throw new Error(`Saved state numbers two conversations ${conversation.n} for ${route.name}.`);
+        numbered.add(conversation.n);
+        route.nextConversationNumber = Math.max(route.nextConversationNumber, conversation.n + 1);
+        if (conversation.state === 'active') active++;
+        const project = conversation.projectId === null ? undefined : byId.get(conversation.projectId);
+        if (conversation.projectId !== null && !project) throw new Error(`Saved state puts a conversation of ${route.name} in an unknown project.`);
+        for (const provider of Object.keys(conversation.refs)) {
+          if (!known.has(provider)) throw unknown(provider);
+          try { conversation.refs[provider] = references[provider]!.normalizeConversation(conversation.refs[provider]!, project?.links[provider] ?? null); }
           catch (error) { throw new Error(`Saved conversation for ${route.name} does not match its saved project: ${error instanceof Error ? error.message : String(error)}`); }
-          const key = `${provider}\0${slot.conversationRef}`;
-          const previous = conversations.get(key);
-          if (previous !== undefined && previous !== owner) throw new Error(`Saved state assigns one conversation to more than one contact (${slot.conversationRef}). Fix the saved state before starting.`);
-          conversations.set(key, owner);
-          if (slot.startedAt === null) slot.startedAt = baseline;
+          const key = `${provider}\0${conversation.refs[provider]}`;
+          const previous = saved.get(key);
+          if (previous !== undefined && previous !== owner) throw new Error(`Saved state assigns one conversation to more than one contact (${conversation.refs[provider]}). Fix the saved state before starting.`);
+          saved.set(key, owner);
         }
       }
+      if (active > 1) throw new Error(`Saved state has more than one active conversation for ${route.name}.`);
     }
     for (const delivery of data.deliveries) {
       if (delivery.status !== 'working') continue;
@@ -218,12 +146,17 @@ export class RoutingState {
     return state;
   }
 
-  private copy(route: Route): Route { return { ...route, refs: structuredClone(route.refs) }; }
-  routes(): Route[] { return this.data.routes.map(route => this.copy(route)); }
+  private view(route: RouteRecord): Route {
+    return { ...route, conversations: route.conversations.map(({ turns: _turns, replyIds: _replyIds, ...conversation }) => ({ ...conversation, refs: { ...conversation.refs } })) };
+  }
+  routes(): Route[] { return this.data.routes.map(route => this.view(route)); }
   route(contactId: string): Route | undefined {
+    const route = this.routeRecord(contactId);
+    return route && this.view(route);
+  }
+  private routeRecord(contactId: string): RouteRecord | undefined {
     const id = this.canonicalId(contactId);
-    const route = this.data.routes.find(item => item.contactId === id);
-    return route && this.copy(route);
+    return this.data.routes.find(item => item.contactId === id);
   }
   isRunning(): boolean { return this.data.running; }
   async setRunning(running: boolean): Promise<void> { this.data.running = running; await this.save(); }
@@ -265,16 +198,7 @@ export class RoutingState {
     for (const [other, time] of Object.entries(this.data.limits)) if (time <= this.now()) delete this.data.limits[other];
     await this.save();
   }
-  /** The contact's recent turns, oldest first. */
-  turns(contactId: string): Turn[] { return (this.data.turns[this.canonicalId(contactId)] ?? []).map(turn => ({ ...turn })); }
-  /** Appends one turn (text only, bounded). The log only feeds provider handoff and is dropped when the contact's conversations expire. */
-  async recordTurn(contactId: string, turn: Omit<Turn, 'at'>): Promise<void> {
-    contactId = this.canonicalId(contactId);
-    if (!this.data.routes.some(route => route.contactId === contactId)) throw new Error('Contact has no route.');
-    const text = turn.text.length > MAX_TURN_CHARS ? `${turn.text.slice(0, MAX_TURN_CHARS)}…` : turn.text;
-    this.data.turns[contactId] = [...(this.data.turns[contactId] ?? []), { ...turn, text, at: this.now() }].slice(-MAX_TURNS);
-    await this.save();
-  }
+
   /**
    * Delivery keys are `<contactId>:<messageId>` by convention, but ids are opaque and may contain ':'. The owning contact is therefore
    * always passed explicitly: a key that starts with that exact id gets the canonical id as its prefix; any other key is left as is.
@@ -291,10 +215,10 @@ export class RoutingState {
   private hasWorkingDelivery(contactId: string): boolean {
     return this.data.deliveries.some(delivery => delivery.status === 'working' && this.canonicalId(delivery.contactId) === contactId);
   }
-  private pausedRoute(contact: Contact): Route {
+  private pausedRoute(contact: Contact): RouteRecord {
     return {
       contactId: contact.id, name: contact.name, enabled: false, error: null, conversationTtlMinutes: DEFAULT_CONVERSATION_TTL_MINUTES,
-      refs: Object.fromEntries(Object.keys(this.references).map(provider => [provider, emptySlot()])),
+      defaultProjectId: null, nextConversationNumber: 1, conversations: [],
     };
   }
   private policy(provider: ProviderId): AssistantReferencePolicy {
@@ -303,55 +227,298 @@ export class RoutingState {
     return policy;
   }
 
+  // Conversations
+
+  /** The references the assistants get for a conversation: its saved conversation per provider and its project's workspace per provider. Without a conversation: the contact's active one, else the default project alone. */
+  providerRefs(contactId: string, conversationId?: string): Record<ProviderId, ProviderRefs> {
+    const route = this.routeRecord(contactId);
+    const conversation = route && (conversationId === undefined ? activeConversation(route) : route.conversations.find(item => item.id === conversationId));
+    const project = this.projectRecord(conversation ? conversation.projectId : route?.defaultProjectId ?? null);
+    return Object.fromEntries(Object.keys(this.references).map(provider => [provider, { conversationRef: conversation?.refs[provider] ?? null, projectRef: project?.links[provider] ?? null }]));
+  }
+  /** The workspace the contact's default project links on `provider`. */
+  projectRef(route: Pick<Route, 'defaultProjectId'>, provider: ProviderId): string | null {
+    return this.projectRecord(route.defaultProjectId)?.links[provider] ?? null;
+  }
+  /** The conversation id to record against a message: conversation number `n` when it exists, else the contact's active conversation, else null (the delivery starts one). */
+  conversationTarget(contactId: string, n?: number): string | null {
+    const route = this.routeRecord(contactId);
+    if (!route) return null;
+    return (n === undefined ? undefined : route.conversations.find(item => item.n === n))?.id ?? activeConversation(route)?.id ?? null;
+  }
+  /** The conversation of this contact that produced the warelay reply with this message id. */
+  conversationOfReply(contactId: string, replyId: string): Conversation | undefined {
+    const conversation = this.routeRecord(contactId)?.conversations.find(item => item.replyIds.includes(replyId));
+    return conversation && this.light(conversation);
+  }
+  /** The recent turns of one conversation, oldest first. */
+  turns(contactId: string, conversationId: string): Turn[] {
+    return (this.routeRecord(contactId)?.conversations.find(item => item.id === conversationId)?.turns ?? []).map(turn => ({ ...turn }));
+  }
+  private conversationRecord(contactId: string, conversationId: string): { route: RouteRecord; conversation: ConversationRecord } {
+    const route = this.routeRecord(contactId);
+    const conversation = route?.conversations.find(item => item.id === conversationId);
+    if (!route || !conversation) throw new Error('Conversation not found.');
+    return { route, conversation };
+  }
+  /** Appends one turn (text only, bounded). The log only feeds provider handoff. */
+  async recordTurn(contactId: string, conversationId: string, turn: Omit<Turn, 'at'>): Promise<void> {
+    const { conversation } = this.conversationRecord(contactId, conversationId);
+    const text = turn.text.length > MAX_TURN_CHARS ? `${turn.text.slice(0, MAX_TURN_CHARS)}…` : turn.text;
+    conversation.turns = [...conversation.turns, { ...turn, text, at: this.now() }].slice(-MAX_TURNS);
+    await this.save();
+  }
+  /** Remembers the ids of the messages warelay sent for a conversation, so a quoted reply routes back to it. */
+  async recordReplyIds(contactId: string, conversationId: string, ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const { conversation } = this.conversationRecord(contactId, conversationId);
+    conversation.replyIds = [...conversation.replyIds, ...ids].slice(-MAX_REPLY_IDS);
+    await this.save();
+  }
+  /** Saves the conversation a provider holds for this conversation. The lifetime counts from the first saved reference. */
+  async conversation(contactId: string, conversationId: string, provider: ProviderId, ref: string): Promise<void> {
+    const { conversation } = this.conversationRecord(contactId, conversationId);
+    const project = this.projectRecord(conversation.projectId);
+    const normalized = this.policy(provider).normalizeConversation(ref, project?.links[provider] ?? null);
+    for (const route of this.data.routes) {
+      for (const other of route.conversations) {
+        if (other === conversation || other.refs[provider] !== normalized) continue;
+        throw new Error(this.canonicalId(route.contactId) === this.canonicalId(contactId) ? 'Conversation already belongs to another conversation.' : 'Conversation already belongs to another contact.');
+      }
+    }
+    if (conversation.refs[provider] === normalized) return;
+    if (!holdsRefs(conversation)) conversation.startedAt = this.now();
+    conversation.refs[provider] = normalized;
+    await this.save();
+  }
+  /**
+   * The conversation a message belongs to. Archives the active conversation once its fixed lifetime ran out, then picks `recorded` (a conversation the message was
+   * addressed to, which stays usable even if archived, unless this very call expired it), else the active one, else starts a new one in the default project.
+   */
+  async resolveConversation(contactId: string, recorded: string | null): Promise<{ route: Route; conversation: Conversation } | undefined> {
+    const route = this.routeRecord(contactId);
+    if (!route) return undefined;
+    const ttl = route.conversationTtlMinutes;
+    const active = activeConversation(route);
+    let changed = false;
+    let expired: ConversationRecord | undefined;
+    if (active && ttl !== null && holdsRefs(active) && this.now() >= active.startedAt + ttl * 60_000) { active.state = 'archived'; expired = active; changed = true; }
+    let target = (recorded === null ? undefined : route.conversations.find(item => item.id === recorded && item !== expired)) ?? activeConversation(route);
+    if (!target) { target = this.begin(route, null, route.defaultProjectId); changed = true; }
+    if (changed) await this.save();
+    return { route: this.view(route), conversation: this.light(target) };
+  }
+  /** Starts a new active conversation in the contact's default project; the previous active one is archived but stays listed. */
+  async startConversation(contactId: string, title: string | null): Promise<Conversation> {
+    const route = this.requireRoute(contactId);
+    const conversation = this.begin(route, title, route.defaultProjectId);
+    await this.save();
+    return this.light(conversation);
+  }
+  /** Makes conversation `n` the active one (the previously active one is archived). Reopening restarts its lifetime. */
+  async activateConversation(contactId: string, n: number): Promise<Conversation> {
+    const route = this.requireRoute(contactId);
+    const conversation = route.conversations.find(item => item.n === n);
+    if (!conversation) throw new StateRuleError(`There is no conversation ${n}.`);
+    if (conversation.state !== 'active') {
+      const active = activeConversation(route);
+      if (active) active.state = 'archived';
+      conversation.state = 'active';
+      conversation.startedAt = this.now();
+      await this.save();
+    }
+    return this.light(conversation);
+  }
+  /** Archives conversation `n`, or the active one. Returns null when it was already archived. */
+  async archiveConversation(contactId: string, n: number | undefined): Promise<Conversation | null> {
+    const route = this.requireRoute(contactId);
+    const conversation = n === undefined ? activeConversation(route) : route.conversations.find(item => item.n === n);
+    if (!conversation) throw new StateRuleError(n === undefined ? 'There is no active conversation.' : `There is no conversation ${n}.`);
+    if (conversation.state === 'archived') return null;
+    conversation.state = 'archived';
+    await this.save();
+    return this.light(conversation);
+  }
+  async renameConversation(contactId: string, title: string): Promise<Conversation> {
+    const route = this.requireRoute(contactId);
+    const conversation = activeConversation(route);
+    if (!conversation) throw new StateRuleError('There is no active conversation.');
+    conversation.title = title;
+    await this.save();
+    return this.light(conversation);
+  }
+  private requireRoute(contactId: string): RouteRecord {
+    const route = this.routeRecord(contactId);
+    if (!route) throw new StateRuleError('This chat has no conversations yet.');
+    return route;
+  }
+  private light({ turns: _turns, replyIds: _replyIds, ...conversation }: ConversationRecord): Conversation { return { ...conversation, refs: { ...conversation.refs } }; }
+  /** Makes a new active conversation. With `reuseEmpty`, an active conversation that holds nothing yet and has no delivery under way is retargeted instead of left behind. */
+  private begin(route: RouteRecord, title: string | null, projectId: string | null, reuseEmpty = false): ConversationRecord {
+    const active = activeConversation(route);
+    if (active && reuseEmpty && isEmpty(active) && !this.hasWorkingDelivery(route.contactId)) {
+      active.projectId = projectId;
+      if (title !== null) active.title = title;
+      return active;
+    }
+    if (active) active.state = 'archived';
+    const conversation: ConversationRecord = { id: randomUUID(), n: route.nextConversationNumber++, title, state: 'active', startedAt: this.now(), projectId, refs: {}, turns: [], replyIds: [] };
+    route.conversations.push(conversation);
+    return conversation;
+  }
+
+  // Projects
+
+  projects(): ProjectRecord[] { return structuredClone(this.data.projects); }
+  private projectRecord(id: string | null): ProjectRecord | undefined {
+    return id === null ? undefined : this.data.projects.find(project => project.id === id);
+  }
+  private requireProject(id: string): ProjectRecord {
+    const project = this.projectRecord(id);
+    if (!project) throw new StateRuleError('There is no such project.');
+    return project;
+  }
+  private activeNames(owner: string | null, except?: string): Set<string> {
+    return new Set(this.data.projects.filter(project => !project.retired && project.owner === owner && project.id !== except).map(project => project.name.toLowerCase()));
+  }
+  private takeProjectNumber(owner: string | null): number {
+    const key = ownerCounterKey(owner);
+    const n = this.data.projectCounters[key] ?? 1;
+    this.data.projectCounters[key] = n + 1;
+    return n;
+  }
+  private clearDefault(projectId: string): void {
+    for (const route of this.data.routes) if (route.defaultProjectId === projectId) route.defaultProjectId = null;
+  }
+  private uniqueName(project: ProjectRecord, owner: string | null): string {
+    return project.retired || !this.activeNames(owner, project.id).has(project.name.toLowerCase()) ? project.name : freeName(project.name, this.activeNames(owner, project.id));
+  }
+  private dropMismatchedRefs(project: ProjectRecord, provider: ProviderId): void {
+    for (const route of this.data.routes) {
+      for (const conversation of route.conversations) {
+        const ref = conversation.projectId === project.id ? conversation.refs[provider] : undefined;
+        if (ref === undefined) continue;
+        try { this.policy(provider).normalizeConversation(ref, project.links[provider] ?? null); }
+        catch { delete conversation.refs[provider]; }
+      }
+    }
+  }
+
+  async createProject(owner: string | null, name: string): Promise<ProjectRecord> {
+    owner = owner === null ? null : this.canonicalId(owner);
+    if (this.activeNames(owner).has(name.toLowerCase())) throw new StateRuleError(`There is already a project named "${name}".`);
+    const project: ProjectRecord = { id: randomUUID(), n: this.takeProjectNumber(owner), name, owner, retired: false, links: {} };
+    this.data.projects.push(project);
+    await this.save();
+    return structuredClone(project);
+  }
+  async renameProject(id: string, name: string): Promise<ProjectRecord> {
+    const project = this.requireProject(id);
+    if (!project.retired && this.activeNames(project.owner, id).has(name.toLowerCase())) throw new StateRuleError(`There is already a project named "${name}".`);
+    project.name = name;
+    await this.save();
+    return structuredClone(project);
+  }
+  /** Hides the project and clears it as anyone's default. Conversations already in it keep running; nothing on an assistant is touched. */
+  async retireProject(id: string): Promise<ProjectRecord> {
+    const project = this.requireProject(id);
+    if (!project.retired) { project.retired = true; this.clearDefault(id); await this.save(); }
+    return structuredClone(project);
+  }
+  async restoreProject(id: string): Promise<ProjectRecord> {
+    const project = this.requireProject(id);
+    if (project.retired) {
+      if (this.activeNames(project.owner).has(project.name.toLowerCase())) throw new StateRuleError(`There is already a project named "${project.name}". Rename one of them first.`);
+      project.retired = false;
+      await this.save();
+    }
+    return structuredClone(project);
+  }
+  /** Links the project to a workspace on `provider`. A workspace belongs to one project at most; the reference is validated and canonicalized by the provider's policy. */
+  async linkProject(id: string, provider: ProviderId, ref: string): Promise<ProjectRecord> {
+    const project = this.requireProject(id);
+    const policy = this.references[provider];
+    if (!policy) throw new StateRuleError(`Unknown assistant "${provider}".`);
+    let link: string;
+    try { link = policy.normalizeProject(ref); }
+    catch (error) { throw new StateRuleError(error instanceof Error ? error.message : String(error)); }
+    if (this.data.projects.some(other => other.id !== id && other.links[provider] === link)) throw new StateRuleError('That workspace already belongs to another project.');
+    if (project.links[provider] !== link) {
+      project.links[provider] = link;
+      this.dropMismatchedRefs(project, provider);
+      await this.save();
+    }
+    return structuredClone(project);
+  }
+  /** Gives the project to `owner` (null: the warelay owner) under that owner's next number, and makes it the contact's default. */
+  async assignProject(id: string, owner: string | null): Promise<ProjectRecord> {
+    const project = this.requireProject(id);
+    owner = owner === null ? null : this.canonicalId(owner);
+    const route = owner === null ? undefined : this.routeRecord(owner);
+    if (owner !== null && !route) throw new StateRuleError('That contact is not set up yet.');
+    if (owner !== null && project.retired) throw new StateRuleError('Restore the project before assigning it.');
+    if (project.owner !== owner) {
+      if (!project.retired && this.activeNames(owner).has(project.name.toLowerCase())) throw new StateRuleError(`That contact already has a project named "${project.name}". Rename one of them first.`);
+      this.clearDefault(id);
+      project.owner = owner;
+      project.n = this.takeProjectNumber(owner);
+    }
+    if (route) route.defaultProjectId = id;
+    await this.save();
+    return structuredClone(project);
+  }
+  /** Clears the contact's default project; its own projects and conversations are untouched. */
+  async clearDefaultProject(contactId: string): Promise<void> {
+    const route = this.routeRecord(contactId);
+    if (!route || route.defaultProjectId === null) return;
+    route.defaultProjectId = null;
+    await this.save();
+  }
+  /** Makes one of the contact's own active projects (or none) the default and opens a new conversation in it. */
+  async useProject(contactId: string, projectId: string | null): Promise<Conversation> {
+    const route = this.requireRoute(contactId);
+    if (projectId !== null) {
+      const project = this.projectRecord(projectId);
+      if (!project || project.retired || project.owner !== route.contactId) throw new StateRuleError('There is no such project.');
+    }
+    route.defaultProjectId = projectId;
+    const conversation = this.begin(route, null, projectId, true);
+    await this.save();
+    return this.light(conversation);
+  }
+
   async linkIdentity({ alias, canonical }: IdentityAlias): Promise<void> {
     if (!alias || !canonical || alias === canonical) throw new Error('An identity alias needs two different identities.');
     if (this.aliases.has(canonical)) throw new Error(`${canonical} is itself an alias and cannot be a canonical identity.`);
     for (const target of this.aliases.values()) if (target === alias) throw new Error(`${alias} is already a canonical identity and cannot become an alias.`);
     const source = this.data.routes.find(route => route.contactId === alias);
     const target = this.data.routes.find(route => route.contactId === canonical);
-    const providers = Object.keys(this.references);
-    if (source && target) {
-      for (const provider of providers) {
-        const from = slotOf(source, provider);
-        const into = slotOf(target, provider);
-        if (from.conversationRef && into.conversationRef && from.conversationRef !== into.conversationRef) {
-          throw new Error(`Two conversations are configured for the same contact (${alias}, ${canonical}). Neither conversation was discarded; inspect the saved session configuration before merging.`);
-        }
-        if (from.projectRef && into.projectRef && from.projectRef !== into.projectRef) {
-          throw new Error(`Two projects are configured for the same contact (${alias}, ${canonical}). Neither project was discarded; clear one before merging.`);
-        }
-        const conversation = into.conversationRef ?? from.conversationRef;
-        if (conversation) {
-          try { this.policy(provider).normalizeConversation(conversation, into.projectRef ?? from.projectRef); }
-          catch { throw new Error(`The saved conversation of one of the same contact's routes (${alias}, ${canonical}) does not belong to the other route's project. Neither was discarded; clear the project or conversation before merging.`); }
-        }
-      }
-    }
     const existing = this.data.aliases.find(mapping => mapping.alias === alias);
     let changed = existing?.canonical !== canonical || source !== undefined;
     if (existing) existing.canonical = canonical;
     else this.data.aliases.push({ alias, canonical });
     this.aliases.set(alias, canonical);
     if (source && target) {
-      const owner = !hasConversation(target) && hasConversation(source) ? source : target;
+      const owner = !target.conversations.some(holdsRefs) && source.conversations.some(holdsRefs) ? source : target;
       const peer = owner === source ? target : source;
       const ttl = owner.conversationTtlMinutes === DEFAULT_CONVERSATION_TTL_MINUTES ? peer.conversationTtlMinutes : owner.conversationTtlMinutes;
-      for (const provider of providers) {
-        const from = slotOf(source, provider);
-        const into = target.refs[provider] ??= emptySlot();
-        if (into.conversationRef) {
-          if (from.conversationRef) into.startedAt = [into.startedAt, from.startedAt].reduce<number | null>((earliest, value) => value === null ? earliest : earliest === null ? value : Math.min(earliest, value), null);
-        } else { into.conversationRef = from.conversationRef; into.startedAt = from.startedAt; }
-        into.projectRef ??= from.projectRef;
-      }
+      const kept = activeConversation(owner);
+      for (const conversation of [...target.conversations, ...source.conversations]) if (conversation.state === 'active' && conversation !== kept) conversation.state = 'archived';
+      for (const conversation of [...source.conversations].sort((a, b) => a.n - b.n)) target.conversations.push({ ...conversation, n: target.nextConversationNumber++ });
+      target.defaultProjectId = owner.defaultProjectId ?? peer.defaultProjectId;
       target.conversationTtlMinutes = ttl;
       target.error ??= source.error;
       target.enabled = (target.enabled || source.enabled) && !target.error;
       this.data.routes = this.data.routes.filter(route => route !== source);
     } else if (source) source.contactId = canonical;
-    const merged = [...(this.data.turns[alias] ?? []), ...(this.data.turns[canonical] ?? [])];
-    delete this.data.turns[alias];
-    if (merged.length > 0) this.data.turns[canonical] = merged.sort((a, b) => a.at - b.at).slice(-MAX_TURNS);
+    const moved = this.data.projects.filter(project => project.owner === alias);
+    for (const project of moved) {
+      project.owner = canonical;
+      project.n = this.takeProjectNumber(canonical);
+      project.name = this.uniqueName(project, canonical);
+      changed = true;
+    }
+    delete this.data.projectCounters[alias];
     const deliveries = new Map<string, Delivery>();
     const priority = { working: 2, done: 1, failed: 0 };
     for (const delivery of this.data.deliveries) {
@@ -381,23 +548,46 @@ export class RoutingState {
     this.data.pending = this.data.pending.filter(entry => entry.contactId !== contactId);
     await this.save();
   }
-  /** Assigns or clears the project on one provider. Creates a paused route for an untouched contact. A changed project drops that provider's local conversation link. */
+  /**
+   * Points the contact's default project at `ref` on one provider, or clears that link with null. Creates the contact's project (named after it) and a paused route when it has none yet. A
+   * conversation already running on that provider is not carried over: its saved chat there is dropped, so the next message opens a new one in the project.
+   */
   async setProject(contact: Contact, provider: ProviderId, ref: string | null): Promise<void> {
     const contactId = this.canonicalId(contact.id);
-    const project = ref === null ? null : this.policy(provider).normalizeProject(ref);
+    const link = ref === null ? null : this.policy(provider).normalizeProject(ref);
     if (this.hasWorkingDelivery(contactId)) throw new Error('A message is being delivered for this contact. Change the project after it finishes.');
-    if (project !== null && this.data.routes.some(item => this.canonicalId(item.contactId) !== contactId && slotOf(item, provider).projectRef === project)) throw new Error('Project already belongs to another contact.');
-    const route = this.data.routes.find(item => item.contactId === contactId);
-    if (!route) {
-      const created = this.pausedRoute({ id: contactId, name: contact.name });
-      created.refs[provider] = { ...emptySlot(), projectRef: project };
-      this.data.routes.push(created);
+    const holder = link === null ? undefined : this.data.projects.find(project => project.links[provider] === link);
+    if (holder && holder.owner !== contactId) throw new Error('Project already belongs to another contact.');
+    if (holder?.retired) throw new Error('That project is retired. Restore it first.');
+    const existing = this.data.routes.find(item => item.contactId === contactId);
+    const route = existing ?? this.pausedRoute({ id: contactId, name: contact.name });
+    const current = this.projectRecord(route.defaultProjectId);
+    let project: ProjectRecord;
+    if (link === null) {
+      if (current?.links[provider] === undefined) return;
+      delete current.links[provider];
+      project = current;
     } else {
-      const slot = route.refs[provider] ??= emptySlot();
-      if (slot.projectRef === project) return;
-      route.refs[provider] = { conversationRef: null, projectRef: project, startedAt: null };
+      if (current?.links[provider] === link) return;
+      project = holder ?? current ?? { id: randomUUID(), n: this.takeProjectNumber(contactId), name: freeName(contact.name || contactId, this.activeNames(contactId)), owner: contactId, retired: false, links: {} };
+      if (!this.data.projects.includes(project)) this.data.projects.push(project);
+      project.links[provider] = link;
     }
+    if (!existing) this.data.routes.push(route);
+    route.defaultProjectId = project.id;
+    this.retarget(route, project, provider);
     await this.save();
+  }
+  /** After a project's link on `provider` changed: the active conversation keeps its other chats when it can stay in the project, else it is archived (or retargeted when empty). */
+  private retarget(route: RouteRecord, project: ProjectRecord, provider: ProviderId): void {
+    const active = activeConversation(route);
+    if (!active) return;
+    const others = Object.keys(active.refs).some(id => id !== provider);
+    if (active.projectId === project.id || (active.projectId === null && !others)) {
+      delete active.refs[provider];
+      active.projectId = project.id;
+    } else if (isEmpty(active)) active.projectId = project.id;
+    else active.state = 'archived';
   }
   /** Sets the fixed conversation lifetime in minutes, or null to never expire. The lifetime still counts from the existing conversation's birth. */
   async setConversationTtl(contact: Contact, minutes: number | null): Promise<void> {
@@ -409,39 +599,6 @@ export class RoutingState {
     else if (route.conversationTtlMinutes === minutes) return;
     else route.conversationTtlMinutes = minutes;
     await this.save();
-  }
-  async conversation(contactId: string, provider: ProviderId, ref: string): Promise<void> {
-    contactId = this.canonicalId(contactId);
-    const route = this.data.routes.find(item => item.contactId === contactId);
-    if (!route) throw new Error('Contact has no route.');
-    const slot = route.refs[provider] ??= emptySlot();
-    const normalized = this.policy(provider).normalizeConversation(ref, slot.projectRef);
-    if (this.data.routes.some(item => this.canonicalId(item.contactId) !== contactId && slotOf(item, provider).conversationRef === normalized)) throw new Error('Conversation already belongs to another contact.');
-    if (slot.conversationRef === normalized && slot.startedAt !== null) return;
-    slot.conversationRef = normalized;
-    slot.startedAt = this.now();
-    await this.save();
-  }
-  /**
-   * Drops expired conversation links before submission and returns the current route. Fixed lifetime from the first persisted reference; never sliding.
-   * Once no provider holds a conversation any more, the recent-turn log is dropped too: the contact starts fresh.
-   */
-  async refreshConversation(contactId: string): Promise<Route | undefined> {
-    contactId = this.canonicalId(contactId);
-    const route = this.data.routes.find(item => item.contactId === contactId);
-    if (!route) return undefined;
-    const ttl = route.conversationTtlMinutes;
-    let expired = false;
-    for (const slot of Object.values(route.refs)) {
-      if (slot.conversationRef !== null && slot.startedAt !== null && ttl !== null && this.now() >= slot.startedAt + ttl * 60_000) {
-        slot.conversationRef = null; slot.startedAt = null; expired = true;
-      }
-    }
-    if (expired) {
-      if (!hasConversation(route)) delete this.data.turns[contactId];
-      await this.save();
-    }
-    return this.copy(route);
   }
   /** True when the delivery journal holds this message of this contact, in any status. */
   hasDelivery(contactId: string, messageId: string): boolean {
@@ -480,12 +637,12 @@ export class RoutingState {
   }
   /**
    * Stores an accepted message of an enabled contact before anything else happens to it. The entry is added synchronously; the returned promise resolves once
-   * it is on disk. A message the journal or the queue already holds is not stored again.
+   * it is on disk. A message the journal or the queue already holds is not stored again. `conversation` is the id of the conversation it is addressed to.
    */
-  addPending(entry: Omit<PendingMessage, 'receivedAt'>): Promise<void> {
+  addPending(entry: Omit<PendingMessage, 'receivedAt' | 'conversation'> & { conversation?: string | null }): Promise<void> {
     const contactId = this.canonicalId(entry.contactId);
     if (this.hasDelivery(contactId, entry.messageId) || this.data.pending.some(item => item.contactId === contactId && item.messageId === entry.messageId)) return Promise.resolve();
-    this.data.pending.push({ ...entry, contactId, receivedAt: this.now(), attachments: entry.attachments.map(attachment => ({ ...attachment })) });
+    this.data.pending.push({ ...entry, contactId, conversation: entry.conversation ?? null, receivedAt: this.now(), attachments: entry.attachments.map(attachment => ({ ...attachment })) });
     return this.save();
   }
   /** Removes one pending message without a delivery (its files vanished, or the journal already covers it). */

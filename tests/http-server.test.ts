@@ -173,9 +173,9 @@ test('adding a contact enables it, starts forwarding through the guarded path an
     assert.deepEqual(harness.calls.sent, []);
 
     const saved = await harness.persisted();
-    assert.equal(saved.version, 3);
+    assert.equal(saved.version, 4);
     assert.equal(saved.running, true);
-    assert.deepEqual(saved.routes.map(item => [item.contactId, item.enabled, item.refs.chatgpt?.conversationRef]), [['14155550199@s.whatsapp.net', true, null]]);
+    assert.deepEqual(saved.routes.map(item => [item.contactId, item.enabled, item.conversations.at(0)?.refs.chatgpt ?? null]), [['14155550199@s.whatsapp.net', true, null]]);
     const reloaded = await loadState(join(harness.directory, 'data'), undefined, opaqueReferences);
     assert.equal(reloaded.route('14155550199@s.whatsapp.net')?.enabled, true);
 

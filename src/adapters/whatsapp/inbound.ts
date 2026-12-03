@@ -9,7 +9,7 @@ import type { DirectorySaver } from "./autosave.js";
 import type { LinkState } from "./connection.js";
 import type { Directory } from "./directory.js";
 import type { DirectoryIngest } from "./ingestion.js";
-import { describeError, extractImage, extractText, imageExtension, isOneToOneUserJid, messageSeconds, withQuote } from "./protocol.js";
+import { describeError, extractImage, extractQuotedId, extractText, imageExtension, isOneToOneUserJid, messageSeconds, withQuote } from "./protocol.js";
 import type { ImageContent } from "./protocol.js";
 import { MAX_UNANSWERED_AGE_SECONDS, selectUnanswered } from "./unanswered.js";
 
@@ -21,6 +21,8 @@ export interface Inbound {
   attach(ev: WASocket["ev"]): () => void;
   /** Resolves once every message already queued has been handled. */
   drain(): Promise<void>;
+  /** Records a message id sent by warelay itself so self-chat echoes are ignored. */
+  rememberSent(id: string): void;
 }
 
 /** What the inbound pipeline needs to know about forwarding, owned by the application. */
@@ -29,6 +31,8 @@ export interface Forwarding {
   isEnabled: (contactId: string) => boolean;
   /** True when the delivery journal already holds `<contactId>:<messageId>`. */
   isDelivered: (contactId: string, messageId: string) => boolean;
+  /** True when `messageId` is a reply previously sent by warelay for this contact. */
+  isOwnReply?: (contactId: string, messageId: string) => boolean;
 }
 
 export interface InboundOptions {
@@ -68,6 +72,7 @@ export function createInbound(options: InboundOptions): Inbound {
   });
   let queue: Promise<void> = Promise.resolve();
   const forwarded = new Set<string>();
+  const sentByUs = new Set<string>();
 
   async function resolveIncomingJid(message: WAMessage): Promise<string | null> {
     const remote = message.key.remoteJid;
@@ -96,21 +101,24 @@ export function createInbound(options: InboundOptions): Inbound {
     };
   }
 
-  /** Prompt text (with the quote prefix) and downloaded photos of one message; undefined when it must not be forwarded. */
-  async function contentOf(message: WAMessage, id: string, contactName: string): Promise<{ text: string; attachments: Attachment[] } | undefined> {
+  /** Prompt text (with the quote prefix), raw text (without quote prefix), quoted stanza id, and downloaded photos of one message; undefined when it must not be forwarded. */
+  async function contentOf(message: WAMessage, id: string, contactName: string): Promise<{ text: string; rawText: string; quotedReplyId?: string; attachments: Attachment[] } | undefined> {
+    const quotedReplyId = extractQuotedId(message);
     const image = extractImage(message);
     if (image) {
       const attachments = await downloadPhoto(message, id, contactName, image);
-      return attachments && { text: withQuote(message, image.caption), attachments };
+      return attachments && { text: withQuote(message, image.caption), rawText: image.caption, quotedReplyId, attachments };
     }
     const text = extractText(message);
-    return text === undefined ? undefined : { text: withQuote(message, text), attachments: [] };
+    return text === undefined ? undefined : { text: withQuote(message, text), rawText: text, quotedReplyId, attachments: [] };
   }
 
-  function remember(id: string): void {
-    forwarded.add(id);
-    if (forwarded.size > MAX_REMEMBERED_IDS) forwarded.delete(forwarded.values().next().value ?? id);
+  function rememberIn(set: Set<string>, id: string): void {
+    set.add(id);
+    if (set.size > MAX_REMEMBERED_IDS) set.delete(set.values().next().value ?? id);
   }
+  function remember(id: string): void { rememberIn(forwarded, id); }
+  function rememberSent(id: string): void { rememberIn(sentByUs, id); }
 
   /** Refreshes the chat directory from one direct message, whoever wrote it. */
   function recordChat(jid: string, message: WAMessage): void {
@@ -126,16 +134,59 @@ export function createInbound(options: InboundOptions): Inbound {
   }
 
   /**
+   * Selects self-chat messages authored by the owner (`fromMe: true`) that warelay did not send itself.
+   * Each message stays separate so commands in one batch never merge into a single prompt.
+   */
+  function selectSelfMessages(messages: readonly WAMessage[], contactId: string, since: number): WAMessage[] {
+    const seen = new Set<string>();
+    const picked: { message: WAMessage; sentAt: number }[] = [];
+    for (const message of messages) {
+      const { id, fromMe } = message.key;
+      const sentAt = messageSeconds(message);
+      if (!fromMe || !id || sentAt === undefined || sentAt < since || seen.has(id)) continue;
+      if (sentByUs.has(id) || forwarded.has(id) || forwarding.isDelivered(contactId, id) || forwarding.isOwnReply?.(contactId, id)) continue;
+      if (extractText(message) === undefined && extractImage(message) === undefined) continue;
+      seen.add(id);
+      picked.push({ message, sentAt });
+    }
+    picked.sort((a, b) => a.sentAt - b.sentAt);
+    return picked.map(entry => entry.message);
+  }
+
+  /**
    * Hands the unanswered messages of ONE chat to `onMessage` as a single prompt (texts oldest first, photos attached, quote prefixes kept), so
    * one batch never costs more than one assistant turn per chat. The prompt takes the newest message's ID, which is what the delivery journal
-   * records. Resolves with how many messages it combined.
+   * records. Resolves with how many messages it combined. For the owner's self-chat, each fresh own message goes out on its own with `fromMe: true`.
    */
   async function forwardChat(jid: string, messages: WAMessage[]): Promise<number> {
     const contact = ingest.toContact(directory.records.get(jid) ?? { jid });
     // An enabled contact's message stays answerable for 24 hours whatever the link's cutoff says; the cutoff only holds back the history of other chats.
     const since = forwarding.isEnabled(contact.id) ? now() - MAX_UNANSWERED_AGE_SECONDS : link.cutoffSeconds;
+    const isSelfChat = link.ownId !== null && jid === link.ownId;
+    if (isSelfChat) {
+      const picked = selectSelfMessages(messages, contact.id, since);
+      let emitted = 0;
+      for (const message of picked) {
+        const { id } = message.key;
+        if (!id) continue;
+        const content = await contentOf(message, id, contact.name);
+        if (!content) continue;
+        remember(id);
+        emitted++;
+        onMessage({
+          id, contact,
+          text: content.text,
+          rawText: content.rawText,
+          quotedReplyId: content.quotedReplyId,
+          fromMe: true,
+          attachments: content.attachments,
+          acknowledge: async () => {},
+        });
+      }
+      return emitted;
+    }
     const picked = selectUnanswered(messages, { since, isDelivered: id => forwarded.has(id) || forwarding.isDelivered(contact.id, id) });
-    const parts: { id: string; key: WAMessageKey & { id: string; remoteJid: string }; text: string; attachments: Attachment[] }[] = [];
+    const parts: { id: string; key: WAMessageKey & { id: string; remoteJid: string }; text: string; rawText: string; quotedReplyId?: string; attachments: Attachment[] }[] = [];
     for (const message of picked) {
       const { id, remoteJid } = message.key;
       if (!id || !remoteJid) continue;
@@ -148,6 +199,9 @@ export function createInbound(options: InboundOptions): Inbound {
     onMessage({
       id: newest.id, contact,
       text: parts.map(part => part.text).filter(text => text.length > 0).join("\n\n"),
+      rawText: parts.map(part => part.rawText).filter(text => text.length > 0).join("\n\n"),
+      quotedReplyId: parts.map(part => part.quotedReplyId).filter((id): id is string => id !== undefined).at(-1),
+      fromMe: false,
       attachments: parts.flatMap(part => part.attachments),
       acknowledge: receiptFor(parts.map(part => part.key)),
     });
@@ -215,5 +269,6 @@ export function createInbound(options: InboundOptions): Inbound {
     async drain(): Promise<void> {
       await queue.catch(() => undefined);
     },
+    rememberSent,
   };
 }

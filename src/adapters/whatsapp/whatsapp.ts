@@ -38,7 +38,7 @@ export function createWhatsApp(options: WhatsAppOptions): MessagingAdapter {
   const ingest = createDirectoryIngest(directory, { onIdentity: options.onIdentity, changed: saver.schedule });
   const link = createLinkState();
   const inbound = createInbound({ directory, ingest, saver, link, logger, onMessage, media: options.media, forwarding: options.forwarding });
-  const sendReply = createOutbound({ link, media: options.media, logger, timing: options.outboundTiming });
+  const sendReply = createOutbound({ link, media: options.media, logger, timing: options.outboundTiming, onSent: inbound.rememberSent });
   const connection = createConnection({
     authDir, logger, link, directory, ingest, saver, onStatus, onQr: options.onQr, notBeforeSeconds: options.notBeforeSeconds,
     attachListeners: ev => {
@@ -76,6 +76,10 @@ export function createWhatsApp(options: WhatsAppOptions): MessagingAdapter {
 
     hasSavedSession(): boolean {
       return existsSync(join(authDir, "creds.json"));
+    },
+
+    ownId(): string | null {
+      return link.ownId;
     },
 
     resolveContact(input: string): Contact {

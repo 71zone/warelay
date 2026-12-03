@@ -1,14 +1,32 @@
 import { EventEmitter } from 'node:events';
+import { createAdmin, type AdminPolicyPort } from './admin.js';
 import { Bridge, type ProviderNames } from './bridge.js';
+import { handleCommand, MenuStore } from './commands/index.js';
 import type { Assistant, AssistantSettings, Contact, IdentityAlias, IncomingMessage, MessagingAdapter, Project, ProviderId, RecentChat } from './contracts.js';
+import { ConversationService } from './conversations.js';
+import { DENY_ALL_POLICY } from './policy.js';
+import type { AdminPort, CommandContext, ContactId, PolicyPort, WorkspaceProvisioner } from './ports.js';
+import { ProjectService } from './projects.js';
 import { providerName, providerOfRef } from './providers.js';
 import { SingleFlight } from './single-flight.js';
-import { slotOf, type RoutingState, type Route } from './state.js';
+import type { RoutingState, Route } from './state.js';
 
 export interface ApplicationMetadata extends ProviderNames {
   /** Location of the user's configuration file, shown by frontends. */
   configPath: string;
 }
+
+/** What the command and project services need from outside core. Left out, contacts may not create projects and no assistant creates workspaces. */
+export interface ApplicationServices {
+  policy?: AdminPolicyPort;
+  provisioner?: WorkspaceProvisioner;
+  /** The warelay owner's own chat: the contact id whose projects belong to the owner. */
+  ownerContact?: ContactId;
+  admin?: AdminPort;
+  /** Optional cleanup called when Application.close() runs (for example stopping the policy file watcher). */
+  stop?: () => void;
+}
+const NO_WORKSPACES: WorkspaceProvisioner = { supports: () => false, create: async () => ({ ok: false, reason: 'No assistant can create projects.' }) };
 
 /** One configured assistant, in priority order, with the time it is usable again when a usage limit (or repeated failure) took it out of rotation. */
 export interface ProviderView { id: ProviderId; name: string; limitedUntil: number | null }
@@ -29,6 +47,14 @@ function message(error: unknown): string { return error instanceof Error ? error
 
 export class Application extends EventEmitter<{ change: []; log: [message: string]; qr: [text: string] }> {
   private readonly bridge: Bridge;
+  /** The contact's conversations, projects and admin operations: one service layer for the terminal, the HTTP API and the WhatsApp commands. */
+  readonly conversations: ConversationService;
+  readonly projects: ProjectService;
+  readonly admin: AdminPort;
+  private readonly policy: PolicyPort;
+  private readonly menus = new MenuStore();
+  private readonly contactTasks = new Map<string, Promise<void>>();
+  private readonly services: ApplicationServices;
   private channelAttempt: Promise<void> | null = null;
   private assistantAttempt: Promise<void> | null = null;
   private resumeAttempt: Promise<void> | null = null;
@@ -40,27 +66,78 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
   private channelStatus = 'disconnected';
   private assistantStatus = 'disconnected';
 
-  constructor(readonly metadata: ApplicationMetadata, private readonly store: RoutingState, private readonly channel: MessagingAdapter, private readonly assistant: Assistant) {
+  constructor(readonly metadata: ApplicationMetadata, private readonly store: RoutingState, private readonly channel: MessagingAdapter, private readonly assistant: Assistant, services: ApplicationServices = {}) {
     super();
+    this.services = services;
+    this.policy = services.policy ?? DENY_ALL_POLICY;
+    this.conversations = new ConversationService(store);
+    this.projects = new ProjectService(store, services.provisioner ?? NO_WORKSPACES, this.policy, { ownerContact: () => this.ownerId() });
+    this.admin = services.admin ?? createAdmin({ application: this, store, policy: services.policy ?? DENY_ALL_POLICY });
     this.bridge = new Bridge(store, assistant, channel, text => this.log(text), metadata);
+  }
+  private ownerId(): ContactId | undefined {
+    return this.services.ownerContact ?? this.channel.ownId?.() ?? undefined;
   }
   log(text: string): void { this.emit('log', text); this.emit('change'); }
   /** Display name of the assistant(s) in use: the configured providers in priority order. */
   assistantName(): string { return this.store.settings().providers.map(providerName).join(' / '); }
-  /** The project a route has on `provider` (the primary by default). */
-  projectRef(route: Route | undefined, provider: ProviderId = this.primaryProvider()): string | null { return route ? slotOf(route, provider).projectRef : null; }
-  /** The contact that holds each project on `provider` (the primary by default), by project ref, leaving out the contact `except`. */
-  projectOwners(provider?: ProviderId, except?: string): Map<string, { id: string; name: string }> {
+  /** The workspace the contact's default project links on `provider` (the primary by default). */
+  projectRef(route: Route | undefined, provider: ProviderId = this.primaryProvider()): string | null { return route ? this.store.projectRef(route, provider) : null; }
+  /** The contact that owns the project linked to each workspace on `provider` (the primary by default), by workspace ref, leaving out the contact `except`. */
+  projectOwners(provider: ProviderId = this.primaryProvider(), except?: string): Map<string, { id: string; name: string }> {
+    const names = new Map(this.store.routes().map(route => [route.contactId, route.name]));
     const owners = new Map<string, { id: string; name: string }>();
-    for (const route of this.snapshot().routes) {
-      const ref = this.projectRef(route, provider);
-      if (ref && route.contactId !== except) owners.set(ref, { id: route.contactId, name: route.name });
+    for (const project of this.store.projects()) {
+      const ref = project.links[provider];
+      if (ref && project.owner !== null && project.owner !== except) owners.set(ref, { id: project.owner, name: names.get(project.owner) ?? project.owner });
     }
     return owners;
   }
   /** The provider new contacts and project picks use: the first configured. */
   primaryProvider(): ProviderId { return this.store.settings().providers[0] ?? ''; }
-  receive(incoming: IncomingMessage): void { this.bridge.receive(incoming); }
+  /** Waits until all queued command dispatches and bridge deliveries have completed. */
+  async idle(): Promise<void> {
+    while (this.contactTasks.size > 0) await Promise.allSettled([...this.contactTasks.values()]);
+    await this.bridge.idle();
+  }
+  receive(incoming: IncomingMessage): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    const canonical = this.store.canonicalId(incoming.contact.id);
+    const owner = this.ownerId();
+    const ownerChat = owner !== undefined && canonical === this.store.canonicalId(owner) && incoming.fromMe !== false;
+    if (!ownerChat && this.store.route(incoming.contact.id)?.enabled !== true) return Promise.resolve();
+    const previous = this.contactTasks.get(canonical) ?? Promise.resolve();
+    const task = previous
+      .then(() => this.dispatch(incoming, canonical, ownerChat))
+      .catch(error => { this.log(`Command handling failed for ${incoming.contact.name}: ${message(error)}`); })
+      .finally(() => { if (this.contactTasks.get(canonical) === task) this.contactTasks.delete(canonical); });
+    this.contactTasks.set(canonical, task);
+    return task;
+  }
+  private async dispatch(incoming: IncomingMessage, canonical: ContactId, ownerChat: boolean): Promise<void> {
+    await this.bridge.contactIdle(canonical);
+    if (this.closed) return;
+    if (!ownerChat && this.store.route(canonical)?.enabled !== true) return;
+    const ctx: CommandContext = {
+      contact: canonical,
+      ownerChat,
+      text: incoming.rawText ?? incoming.text,
+      quotedReplyId: incoming.quotedReplyId,
+      now: Date.now(),
+    };
+    const outcome = await handleCommand(ctx, {
+      policy: this.policy,
+      conversations: this.conversations,
+      projects: this.projects,
+      admin: this.admin,
+    }, this.menus);
+    if (outcome.kind === 'reply') {
+      await this.channel.sendReply(incoming.contact.id, [{ type: 'markdown', text: outcome.text }]);
+      this.emit('change');
+      return;
+    }
+    this.bridge.receive(outcome.conversation === undefined ? incoming : { ...incoming, conversation: outcome.conversation });
+  }
   async linkIdentity(alias: IdentityAlias): Promise<void> {
     await this.store.linkIdentity(alias);
     this.emit('change');
@@ -219,10 +296,10 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
   async setProject(contact: Contact, ref: string | null, provider?: ProviderId): Promise<void> {
     const target = provider ?? (ref === null ? undefined : providerOfRef(ref)) ?? this.primaryProvider();
     const assistantName = providerName(target);
-    const before = slotOf(this.store.route(contact.id) ?? { refs: {} }, target).projectRef;
+    const before = this.projectRef(this.store.route(contact.id), target);
     await this.store.setProject(contact, target, ref);
     const route = this.store.route(contact.id);
-    const now = route ? slotOf(route, target).projectRef : null;
+    const now = this.projectRef(route, target);
     const state = route?.enabled ? 'It stays enabled' : 'It stays paused';
     if (now === before) this.log(`${contact.name} already has ${before === null ? `no ${assistantName} project` : `that ${assistantName} project`}; nothing changed. ${state}.`);
     else if (now === null) this.log(`Cleared the ${assistantName} project for ${contact.name}; its saved conversation link was dropped and its next message starts a new conversation. ${state}.`);
@@ -242,7 +319,8 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
       await this.resumeAttempt?.catch(() => undefined);
       await this.assistantAttempt?.catch(() => undefined);
       await Promise.all([...this.catalogs.values()].map(catalog => catalog.drained()));
-      await this.bridge.idle();
+      await this.idle();
+      this.services.stop?.();
       await Promise.allSettled([this.channel.stop(), this.assistant.stop()]);
     })();
     return this.closing;

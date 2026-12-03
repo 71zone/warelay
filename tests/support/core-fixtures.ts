@@ -57,6 +57,13 @@ export function memoryPersistence(initial?: unknown): StatePersistence & { write
   };
 }
 
+/** Saves `ref` as the contact's saved conversation on `provider` in its active conversation, starting one first when the contact has none. */
+export async function saveConversation(store: RoutingState, contactId: string, provider: string, ref: string): Promise<void> {
+  const resolved = await store.resolveConversation(contactId, null);
+  if (!resolved) throw new Error('Contact has no route.');
+  await store.conversation(contactId, resolved.conversation.id, provider, ref);
+}
+
 /** Plain-text view of reply blocks for tests that only care about the words. */
 export function replyText(blocks: ReplyBlock[]): string {
   return blocks.map(block => block.type === 'markdown' ? block.text : block.type === 'draft' ? [block.title, block.text].filter(Boolean).join('\n\n') : block.type === 'code' ? block.code : block.type === 'table' ? [block.header, ...block.rows].map(row => row.join(' | ')).join('\n') : block.type === 'widget' ? block.text : `[${block.attachment.fileName}]`).join('\n\n');
@@ -71,8 +78,9 @@ export function fakeChannel(overrides: Partial<MessagingAdapter> & { sendText?: 
     start: async () => {}, stop: async () => {},
     contacts: () => [], chats: () => [], identities: () => [],
     hasSavedSession: () => false,
+    ownId: () => null,
     resolveContact: input => { throw new Error(`Unexpected contact lookup: ${input}`); },
-    sendReply: async (contactId, blocks) => { await sendText?.(contactId, replyText(blocks)); },
+    sendReply: async (contactId, blocks) => { await sendText?.(contactId, replyText(blocks)); return []; },
     ...rest,
   };
 }

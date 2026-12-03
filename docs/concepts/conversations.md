@@ -32,7 +32,7 @@ With [fallback assistants](delivery.md#fallback-assistants) configured, a contac
 Each contact has a fixed conversation lifetime. The default is 24 hours; `never` disables expiry. Accepted forms are minutes (`90`, `90m`), hours (`12h`) and days (`3d`), a whole number of minutes between 1 minute and 3650 days, or `never`; empty input means 24 hours.
 
 - **The clock is fixed.** It starts when the first conversation URL is saved. Later messages do not extend it.
-- **Expiry is lazy.** After expiry, the saved URL and start time are cleared locally when the next incoming message arrives and before it is submitted, so that message opens a new chat (in the contact's project, if set). Nothing happens on a timer or while a reply is being produced, and nothing is deleted in ChatGPT; old chats remain there for you to read.
+- **Expiry is lazy.** After expiry, the active conversation is archived locally when the next incoming message arrives and before it is submitted, so that message opens a new conversation (in the contact's default project, if set). Nothing happens on a timer or while a reply is being produced, and nothing is deleted in ChatGPT; old chats remain there for you to read.
 - **Older conversations.** Conversations saved before this feature existed have no recorded start, so their clock starts once at the first load after upgrading; their history is preserved until that lifetime runs out.
 - **Changing a lifetime** applies to the current conversation too, measured from its original start.
 - **Thread only.** The lifetime limits only the active conversation thread. It does not limit context ChatGPT keeps or retrieves across a project.

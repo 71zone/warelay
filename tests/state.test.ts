@@ -4,7 +4,7 @@ import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chatgptReferences } from '../src/adapters/chatgpt/references.js';
 import { RoutingState, type PersistedState } from '../src/core/state.js';
-import { aliasPair, loadState, memoryPersistence, minute, opaqueReferences, projectA, withDirectory } from './support/core-fixtures.js';
+import { aliasPair, loadState, memoryPersistence, minute, opaqueReferences, projectA, saveConversation, withDirectory } from './support/core-fixtures.js';
 
 const contact = { id: aliasPair.canonical, name: 'Contact' };
 const aliasContact = { id: aliasPair.alias, name: 'Contact' };
@@ -15,15 +15,15 @@ test('merging verified identities retains the conversation and suppresses duplic
     const store = await loadState(directory);
     await store.enable(contact);
     await store.enable(aliasContact);
-    await store.conversation(aliasPair.alias, 'chatgpt', 'https://chatgpt.com/c/retained');
+    await saveConversation(store, aliasPair.alias, 'chatgpt', 'https://chatgpt.com/c/retained');
     await store.claim(`${aliasPair.alias}:message-1`, aliasPair.alias);
     await store.linkIdentity(aliasPair);
     await store.finish(`${aliasPair.alias}:message-1`, aliasPair.alias, 'done');
     assert.deepEqual(store.routes().map(route => route.contactId), [aliasPair.canonical]);
-    assert.equal(store.route(aliasPair.alias)?.refs.chatgpt?.conversationRef, 'https://chatgpt.com/c/retained');
+    assert.equal(store.providerRefs(aliasPair.alias).chatgpt?.conversationRef, 'https://chatgpt.com/c/retained');
     assert.equal(store.route(aliasPair.canonical)?.enabled, true);
     const restored = await loadState(directory);
-    assert.equal(restored.route(aliasPair.alias)?.refs.chatgpt?.conversationRef, 'https://chatgpt.com/c/retained');
+    assert.equal(restored.providerRefs(aliasPair.alias).chatgpt?.conversationRef, 'https://chatgpt.com/c/retained');
     assert.equal(restored.route(aliasPair.canonical)?.enabled, true);
     assert.equal(await restored.claim(`${aliasPair.canonical}:message-1`, aliasPair.canonical), false);
     assert.equal(await restored.claim(`${aliasPair.alias}:message-1`, aliasPair.alias), false);
@@ -36,21 +36,21 @@ test('a conversation lives for a fixed lifetime from its first saved reference a
     let clock = 1_000_000;
     const store = await loadState(directory, () => clock);
     await store.setConversationTtl(contact, 10);
-    await store.conversation(contact.id, 'chatgpt', 'https://chatgpt.com/c/first');
+    await saveConversation(store, contact.id, 'chatgpt', 'https://chatgpt.com/c/first');
     clock += 9 * minute;
-    await store.conversation(contact.id, 'chatgpt', 'https://chatgpt.com/c/first');
-    assert.equal(store.route(contact.id)?.refs.chatgpt?.startedAt, 1_000_000);
+    await saveConversation(store, contact.id, 'chatgpt', 'https://chatgpt.com/c/first');
+    assert.equal(store.route(contact.id)?.conversations[0]?.startedAt, 1_000_000);
     clock = 1_000_000 + 10 * minute - 1;
-    assert.equal((await store.refreshConversation(contact.id))?.refs.chatgpt?.conversationRef, 'https://chatgpt.com/c/first');
+    const alive = await store.resolveConversation(contact.id, null);
+    assert.deepEqual([alive?.conversation.n, alive?.conversation.refs], [1, { chatgpt: 'https://chatgpt.com/c/first' }]);
     clock = 1_000_000 + 10 * minute;
-    const expired = await store.refreshConversation(contact.id);
-    assert.equal(expired?.refs.chatgpt?.conversationRef, null);
-    assert.equal(expired?.refs.chatgpt?.startedAt, null);
+    const expired = await store.resolveConversation(contact.id, null);
+    assert.deepEqual([expired?.conversation.n, expired?.conversation.refs], [2, {}]);
+    assert.deepEqual(expired?.route.conversations.map(item => [item.n, item.state]), [[1, 'archived'], [2, 'active']]);
     const restored = await loadState(directory, () => clock);
-    assert.equal(restored.route(contact.id)?.refs.chatgpt?.conversationRef, null);
-    assert.equal(restored.route(contact.id)?.refs.chatgpt?.startedAt, null);
-    await restored.conversation(contact.id, 'chatgpt', 'https://chatgpt.com/c/second');
-    assert.equal(restored.route(contact.id)?.refs.chatgpt?.startedAt, clock);
+    assert.equal(restored.providerRefs(contact.id).chatgpt?.conversationRef, null);
+    await saveConversation(restored, contact.id, 'chatgpt', 'https://chatgpt.com/c/second');
+    assert.equal(restored.route(contact.id)?.conversations[1]?.startedAt, clock);
   });
 });
 
@@ -65,36 +65,35 @@ test('legacy version 1 conversations migrate to version 2 with one baseline birt
     const original = JSON.stringify(legacy);
     await writeFile(join(directory, 'state.json'), original);
     const migrated = await loadState(directory, () => 70_000);
-    assert.deepEqual(migrated.route(contact.id), { contactId: contact.id, name: 'Contact', enabled: true, conversationTtlMinutes: 1440, error: null, refs: { chatgpt: { conversationRef: 'https://chatgpt.com/c/legacy', projectRef: null, startedAt: 70_000 } } });
-    assert.deepEqual(migrated.route(other.id), { contactId: other.id, name: 'Other', enabled: false, conversationTtlMinutes: 1440, error: null, refs: { chatgpt: { conversationRef: null, projectRef: null, startedAt: null } } });
+    assert.deepEqual(migrated.route(contact.id)?.conversations.map(item => [item.n, item.state, item.startedAt, item.refs]), [[1, 'active', 70_000, { chatgpt: 'https://chatgpt.com/c/legacy' }]]);
+    assert.deepEqual(migrated.route(other.id)?.conversations, []);
     assert.equal(await migrated.claim(`${contact.id}:old`, contact.id), false);
     assert.equal(await migrated.claim(`${aliasPair.alias}:older`, aliasPair.alias), false);
     const written = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')) as PersistedState;
-    assert.equal(written.version, 3);
+    assert.equal(written.version, 4);
     assert.equal(written.running, true);
     assert.deepEqual(written.aliases, [aliasPair]);
     assert.deepEqual(written.deliveries.slice(0, 2), [{ key: `${contact.id}:old`, contactId: contact.id, status: 'done' }, { key: `${aliasPair.alias}:older`, contactId: aliasPair.alias, status: 'failed' }]);
     assert.equal(await readFile(join(directory, 'state.json.v1.bak'), 'utf8'), original);
     assert.equal(((await stat(join(directory, 'state.json.v1.bak'))).mode & 0o777), 0o600);
     const again = await loadState(directory, () => 90_000_000);
-    assert.equal(again.route(contact.id)?.refs.chatgpt?.startedAt, 70_000);
+    assert.equal(again.route(contact.id)?.conversations[0]?.startedAt, 70_000);
     assert.equal(await readFile(join(directory, 'state.json.v1.bak'), 'utf8'), original);
   });
 });
 
-test('saved version 2 routes migrate to version 3: the old conversation and project become the chatgpt slot, other providers start empty, settings are the defaults', async () => {
+test('saved version 2 routes migrate to version 4: the old conversation and project become one conversation and one project on chatgpt, settings are the defaults', async () => {
   const persistence = memoryPersistence({ version: 2, running: true, aliases: [], routes: [
     { contactId: contact.id, name: 'Contact', enabled: true, error: null, projectRef: projectA, conversationRef: `${projectA}/c/chat-1`, conversationTtlMinutes: 60, conversationStartedAt: 42 },
   ], deliveries: [] });
   const store = await RoutingState.load(persistence, { chatgpt: chatgptReferences, claude: opaqueReferences }, () => 1);
-  assert.deepEqual(store.route(contact.id), { contactId: contact.id, name: 'Contact', enabled: true, error: null, conversationTtlMinutes: 60, refs: {
-    chatgpt: { conversationRef: `${projectA}/c/chat-1`, projectRef: projectA, startedAt: 42 },
-    claude: { conversationRef: null, projectRef: null, startedAt: null },
-  } });
+  assert.deepEqual(store.projects().map(({ id: _id, ...project }) => project), [{ n: 1, name: 'Contact', owner: contact.id, retired: false, links: { chatgpt: projectA } }]);
+  assert.deepEqual(store.route(contact.id)?.conversations.map(item => [item.n, item.state, item.startedAt, item.refs]), [[1, 'active', 42, { chatgpt: `${projectA}/c/chat-1` }]]);
+  assert.deepEqual(store.providerRefs(contact.id), { chatgpt: { conversationRef: `${projectA}/c/chat-1`, projectRef: projectA }, claude: { conversationRef: null, projectRef: null } });
   assert.deepEqual(store.settings(), { providers: ['chatgpt'], retriesBeforeFallback: 2, options: {} });
   assert.equal(store.limitedUntil('chatgpt'), null);
   await store.claim('k', contact.id);
-  assert.equal(persistence.writes.at(-1)?.version, 3);
+  assert.equal(persistence.writes.at(-1)?.version, 4);
 });
 
 test('a rejected migration leaves the stored document untouched and writes nothing', async () => {

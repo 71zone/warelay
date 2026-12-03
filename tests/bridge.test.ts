@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Bridge } from '../src/core/bridge.js';
 import { NotSentError, type Assistant, type IncomingMessage, type MessagingAdapter } from '../src/core/contracts.js';
 import type { RoutingState } from '../src/core/state.js';
-import { fakeAssistant, fakeChannel, loadState, providerNames, withDirectory } from './support/core-fixtures.js';
+import { fakeAssistant, fakeChannel, loadState, providerNames, saveConversation, withDirectory } from './support/core-fixtures.js';
 
 async function fixture(run: (store: RoutingState, directory: string) => Promise<void>, now?: () => number): Promise<void> {
   await withDirectory(async directory => { await run(await loadState(directory, now), directory); }, 'warelay-bridge-');
@@ -51,7 +51,7 @@ test('a failure after the prompt was accepted never replays it, keeps the contac
     bridge.receive(incoming('a')); bridge.receive(incoming('b')); await bridge.idle();
     assert.equal(calls, 2);
     assert.equal(store.route(alice.id)?.enabled, true);
-    assert.equal(store.route(alice.id)?.refs.chatgpt?.conversationRef, 'https://chatgpt.com/c/retained');
+    assert.equal(store.providerRefs(alice.id).chatgpt?.conversationRef, 'https://chatgpt.com/c/retained');
     assert.deepEqual(notices, Array(2).fill('ChatGPT did not return a reply: Response timed out after submission. Please ask again.'));
     bridge.receive(incoming('a')); await bridge.idle(); assert.equal(calls, 2);
     assert.equal(notices.length, 2);
@@ -83,8 +83,8 @@ test('nothing is sent to the contact when the failure is a deliberate pause or w
 test('restart quarantines interrupted delivery and prevents cross-contact conversation reuse', async () => {
   await fixture(async (store, directory) => {
     await store.enable(alice); await store.enable(bob);
-    await store.conversation(alice.id, 'chatgpt', 'https://chatgpt.com/c/unique');
-    await assert.rejects(store.conversation(bob.id, 'chatgpt', 'https://chatgpt.com/c/unique'), /another contact/);
+    await saveConversation(store, alice.id, 'chatgpt', 'https://chatgpt.com/c/unique');
+    await assert.rejects(saveConversation(store, bob.id, 'chatgpt', 'https://chatgpt.com/c/unique'), /another contact/);
     await store.claim('interrupted', alice.id);
     const restored = await loadState(directory);
     assert.equal(restored.route(alice.id)?.enabled, false);

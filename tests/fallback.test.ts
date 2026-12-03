@@ -5,7 +5,7 @@ import { AllProvidersLimitedError, NotSentError, UsageLimitError, type Assistant
 import { createFallbackAssistant } from '../src/core/fallback.js';
 import type { RoutingState } from '../src/core/state.js';
 import { chatgptReferences } from '../src/adapters/chatgpt/references.js';
-import { fakeAdapter, fakeChannel, loadState, providerNames, withDirectory } from './support/core-fixtures.js';
+import { fakeAdapter, fakeChannel, loadState, providerNames, saveConversation, withDirectory } from './support/core-fixtures.js';
 
 const claudeReferences: AssistantReferencePolicy = {
   normalizeProject: ref => ref,
@@ -44,10 +44,10 @@ async function fixture(run: (store: RoutingState, time: { now: number }) => Prom
 }
 const routerOf = (store: RoutingState, adapters: AssistantAdapter[], time: { now: number }, logs: string[] = []) =>
   createFallbackAssistant({ adapters, port: store, logger: text => logs.push(text), now: () => time.now, pause: async () => {} });
-const refsOf = (store: RoutingState): Record<string, ProviderRefs> => store.route(alice.id)!.refs;
+const refsOf = (store: RoutingState): Record<string, ProviderRefs> => store.providerRefs(alice.id);
 const send = (store: RoutingState, assistant: ReturnType<typeof routerOf>, text: string, history: Turn[] = []) => assistant.reply({
   refs: refsOf(store), history, text, attachments: [], onProvider: () => {}, onSubmitted: async () => {},
-  onConversation: (provider, ref) => store.conversation(alice.id, provider, ref),
+  onConversation: (provider, ref) => saveConversation(store, alice.id, provider, ref),
 });
 
 test('a usage limit before acceptance moves the same message to the next provider until the reset time, then the first is used again', async () => {

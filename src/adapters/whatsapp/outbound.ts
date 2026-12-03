@@ -22,6 +22,8 @@ export interface OutboundOptions {
   media: MediaStore;
   logger: Logger;
   timing?: Partial<OutboundTiming>;
+  /** Called immediately after WhatsApp accepts a sent message, so inbound ignores our own echo in the self-chat. */
+  onSent?: (id: string) => void;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -47,8 +49,8 @@ async function unsendableReason(attachment: Attachment): Promise<string | null> 
   return null;
 }
 
-/** Renders a reply and delivers it message by message, strictly in order. */
-export function createOutbound(options: OutboundOptions): (contactId: string, blocks: ReplyBlock[]) => Promise<void> {
+/** Renders a reply and delivers it message by message, strictly in order. Resolves to the WhatsApp ids of the messages sent. */
+export function createOutbound(options: OutboundOptions): (contactId: string, blocks: ReplyBlock[]) => Promise<string[]> {
   const { link, media, logger } = options;
   const timing = { ...DEFAULT_OUTBOUND_TIMING, ...options.timing };
 
@@ -72,6 +74,7 @@ export function createOutbound(options: OutboundOptions): (contactId: string, bl
   return async (contactId, blocks) => {
     const messages = await renderReply(blocks, media);
     let delivered = 0;
+    const ids: string[] = [];
     for (const message of messages) {
       const first = delivered === 0;
       if (!first) await sleep(timing.gapMs);
@@ -83,12 +86,17 @@ export function createOutbound(options: OutboundOptions): (contactId: string, bl
         throw new Error(`WhatsApp connection was lost: ${delivered} of ${messages.length} messages were delivered`);
       }
       try {
-        await socket.sendMessage(contactId, prepared);
+        const sent = await socket.sendMessage(contactId, prepared);
+        if (sent?.key.id) {
+          options.onSent?.(sent.key.id);
+          ids.push(sent.key.id);
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new Error(`WhatsApp delivered ${delivered} of ${messages.length} messages before failing: ${reason}`, { cause: error });
       }
       delivered++;
     }
+    return ids;
   };
 }
