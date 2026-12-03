@@ -137,22 +137,22 @@ test('help hides commands and subcommands the contact lacks, including when aske
   assert.match(owner, /new <name> \[contact\]/);
 });
 
-test('hint menu answers run once with the typo arguments; letters and numbers both work', async () => {
+test('hint menu answers run once with the typo arguments; by letter only', async () => {
   const { send, calls } = fixture();
   await send('/swich 2');
   assert.match(replyText(await send('A')), /Switched to chat 2/);
   assert.deepEqual(calls, ['conv.switch 2']);
   assert.deepEqual(await send('a'), FORWARD);
   await send('/swich 3');
-  assert.match(replyText(await send('1')), /Switched to chat 3/);
-  assert.deepEqual(calls, ['conv.switch 2', 'conv.switch 3']);
+  assert.deepEqual(await send('1'), FORWARD);
+  assert.deepEqual(calls, ['conv.switch 2']);
 });
 
 test('hint menus list at most four allowed commands and never name commands the contact lacks', async () => {
   const { send } = fixture();
   const hint = replyText(await send('/projcts'));
-  assert.match(hint, /a\/1 \/projects\nb\/2 \/project/);
-  assert.equal((hint.match(/^[a-d]\/\d /gm) ?? []).length <= 4, true);
+  assert.match(hint, /\[A\] \/projects\n\[B\] \/project/);
+  assert.equal((hint.match(/^\[[A-D]\] /gm) ?? []).length <= 4, true);
   assert.deepEqual(await send('/swich 2', { contact: guest }), FORWARD);
   assert.deepEqual(await send('/statu', { contact: trusted }), FORWARD);
 });
@@ -248,8 +248,8 @@ test('wrong or missing arguments reply the usage line and change nothing', async
 test('missing-target commands reply the numbered list and the next number picks it once', async () => {
   const { send, calls } = fixture();
   const list = replyText(await send('/switch'));
-  assert.match(list, /1 Trip.*\(active\)/);
-  assert.match(list, /2 Taxes/);
+  assert.match(list, /\[1\] Trip.*\(active\)/);
+  assert.match(list, /\[2\] Taxes/);
   assert.match(replyText(await send('2')), /Switched to chat 2/);
   assert.deepEqual(await send('2'), FORWARD);
   await send('/archive');
@@ -262,11 +262,11 @@ test('missing-target commands reply the numbered list and the next number picks 
 test('lists show only the contact projects and a pick of another contact project is the service call, never a name match', async () => {
   const { send, calls } = fixture();
   const list = replyText(await send('/projects'));
-  assert.match(list, /1 Website/);
+  assert.match(list, /\[1\] Website/);
   assert.doesNotMatch(list, /secret/);
   assert.match(replyText(await send('/project Other secret')), /No project called/);
   assert.deepEqual(calls, []);
-  assert.match(replyText(await send('/projects all', asBoss)), /3 Other secret - other/);
+  assert.match(replyText(await send('/projects all', asBoss)), /\[3\] Other secret - other/);
 });
 
 test('names resolve when unambiguous and are refused when ambiguous', async () => {

@@ -10,7 +10,7 @@ export { COMMANDS, MENU_TTL_MS, MenuStore };
 export type { CommandSpec };
 
 const MAX_HINTS = 4;
-const LETTERS = ['a', 'b', 'c', 'd'];
+const LETTERS = ['A', 'B', 'C', 'D'];
 type Base = Omit<Call, 'args'>;
 
 function reply(text: string): CommandOutcome {
@@ -38,7 +38,7 @@ async function run(spec: CommandSpec, base: Base, args: string[]): Promise<strin
 async function answer(pending: Pending, text: string, base: Base): Promise<string | null> {
   switch (pending.kind) {
     case 'hint': {
-      const index = /^[a-d]$/i.test(text) ? LETTERS.indexOf(text.toLowerCase()) : /^[1-4]$/.test(text) ? Number(text) - 1 : -1;
+      const index = /^[a-d]$/i.test(text) ? LETTERS.indexOf(text.toUpperCase()) : -1;
       const spec = findSpec(COMMANDS, pending.commands[index] ?? '');
       return spec ? run(spec, base, pending.args) : null;
     }
@@ -65,8 +65,8 @@ function nearMisses(word: string, base: Base): CommandSpec[] {
 }
 
 function hintText(hints: readonly CommandSpec[]): string {
-  const lines = hints.map((spec, index) => `${LETTERS[index]}/${index + 1} /${spec.name}`);
-  return `Did you mean:\n${lines.join('\n')}\nReply with a letter or number within ${MENU_TTL_MS / 60_000} minutes to run it.`;
+  const lines = hints.map((spec, index) => `[${LETTERS[index]}] /${spec.name}`);
+  return `Did you mean:\n${lines.join('\n')}\nReply with a letter within ${MENU_TTL_MS / 60_000} minutes to run it.`;
 }
 
 /**

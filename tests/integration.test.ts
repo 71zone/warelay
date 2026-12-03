@@ -357,7 +357,7 @@ test('WhatsApp inbound quote-routing, rawText command matching, and self-chat ec
       await app.idle();
 
       assert.equal(assistantCalls.length, 2);
-      assert.match(outboundMessages.at(-1)?.text ?? '', /1 Untitled.*2 Second \(active\)/s);
+      assert.match(outboundMessages.at(-1)?.text ?? '', /\[1\] Untitled.*\[2\] Second \(active\)/s);
     } finally {
       await app.close();
     }

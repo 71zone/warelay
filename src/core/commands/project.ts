@@ -40,7 +40,7 @@ function resolveTarget(call: Call, query: string, state: 'active' | 'retired', a
 
 function projectLine(view: ProjectView): string {
   const missing = view.missing.length ? ` - missing ${view.missing.join(', ')}` : '';
-  return `${view.n} ${view.name}${view.current ? ' (current)' : ''}${missing}`;
+  return `[${view.n}] ${view.name}${view.current ? ' (current)' : ''}${missing}`;
 }
 
 function showProjects(call: Call): HandlerResult {
@@ -59,7 +59,7 @@ function showAllProjects(call: Call): HandlerResult {
   if (!views.length) return 'No projects yet. Create one with /project new <name>.';
   const lines = views.slice(0, MAX_LISTED_ALL).map(view => {
     const owner = view.owner === null ? 'owner' : contactLabel(call.services.admin, view.owner);
-    return `${view.n} ${view.name} - ${owner}${view.retired ? ', retired' : ''}${view.missing.length ? `, missing ${view.missing.join(', ')}` : ''}`;
+    return `[${view.n}] ${view.name} - ${owner}${view.retired ? ', retired' : ''}${view.missing.length ? `, missing ${view.missing.join(', ')}` : ''}`;
   });
   const more = views.length > MAX_LISTED_ALL ? `\n+${views.length - MAX_LISTED_ALL} more` : '';
   return `${lines.join('\n')}${more}\nManage one with /project retire <n> or /project assign <n> <contact>.`;

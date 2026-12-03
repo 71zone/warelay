@@ -7,7 +7,7 @@ const MAX_LISTED = 10;
 function chatLine(view: ConversationView, now: number): string {
   const project = view.projectName ? ` [${view.projectName}]` : '';
   const state = view.active ? ' (active)' : view.archived ? ' (archived)' : '';
-  return `${view.n} ${view.title ?? 'Untitled'}${project}${state} - ${ageText(now - view.startedAt)}`;
+  return `[${view.n}] ${view.title ?? 'Untitled'}${project}${state} - ${ageText(now - view.startedAt)}`;
 }
 
 function listing(views: readonly ConversationView[], now: number): string {
