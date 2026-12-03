@@ -22,10 +22,6 @@ Start with [installation and first-run setup](guides/getting-started.md). For th
 
 - [Runbooks](runbooks/index.md) - Maintain a deployment, back it up, recover it or troubleshoot a failure.
 
-## Roadmap
-
-- [Roadmap](roadmap/index.md) - Proposed work: conversation and project management, per-contact policy and retiring the terminal dashboard.
-
 ## Project policies
 
 - [Security](../SECURITY.md) - Trust assumptions, exposure risks and reporting a vulnerability.
