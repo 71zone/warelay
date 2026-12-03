@@ -62,7 +62,7 @@ test('pending messages are replayed once as ONE prompt after a restart, oldest f
     bridge.replay();
     await bridge.idle();
     assert.deepEqual(prompts, ['first\n\nsecond']);
-    assert.deepEqual(replies, ['Answer first\n\nsecond']);
+    assert.deepEqual(replies, ['[CHATGPT]', 'Answer first\n\nsecond']);
     assert.equal(store.hasDelivery(alice.id, 'm2'), true);
     assert.deepEqual(await savedPending(directory), []);
     bridge.replay();

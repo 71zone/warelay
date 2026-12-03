@@ -40,6 +40,7 @@ const conversationSchema = z.object({
 });
 const routeSchema = z.object({
   contactId: z.string().min(1), name: z.string(), enabled: z.boolean(),
+  provider: z.string().min(1).nullable().default(null),
   conversationTtlMinutes: ttlSchema.nullable(), error: z.string().nullable(),
   defaultProjectId: z.string().min(1).nullable(),
   /** The number the next conversation gets. */
@@ -74,7 +75,7 @@ const stateSchema = z.object({
   aliases: aliasesSchema,
   routes: z.array(routeSchema), deliveries: z.array(deliverySchema),
   settings: settingsSchema,
-  /** Epoch ms until which a provider is out of rotation (usage limit or repeated failure). */
+  /** Epoch ms until which a provider is paused (usage limit or repeated failure). */
   limits: z.record(z.string().min(1), timestampSchema),
   projects: z.array(projectSchema),
   /** The number the next project of each owner gets, keyed by owner contact id (`OWNER_COUNTER_KEY` for the warelay owner). */
@@ -206,7 +207,7 @@ function migrateV3(old: z.infer<typeof stateV3Schema>, baseline: number): z.inpu
     }];
     if (conversations.length > 0) turnsLeft.delete(turnsKey);
     return {
-      contactId: route.contactId, name: route.name, enabled: route.enabled, conversationTtlMinutes: route.conversationTtlMinutes, error: route.error,
+      contactId: route.contactId, name: route.name, enabled: route.enabled, provider: null, conversationTtlMinutes: route.conversationTtlMinutes, error: route.error,
       defaultProjectId: project?.id ?? null, nextConversationNumber: conversations.length + 1, conversations,
     };
   });

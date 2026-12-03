@@ -28,11 +28,12 @@ export class StateRuleError extends Error {}
 export function activeConversation<T extends Pick<Conversation, 'state'>>(route: { conversations: T[] }): T | undefined {
   return route.conversations.find(conversation => conversation.state === 'active');
 }
-/** A contact's active conversation for display: the one on the first assistant that holds a saved reference, and when it expires under the contact's lifetime. */
+/** A contact's active conversation for display: preferring the contact's chosen enabled assistant, else the first enabled one holding a saved reference. */
 export function conversationLifecycle(route: Route | undefined, order: readonly ProviderId[], now: number): { ttlMinutes: number | null; conversationRef: string | null; provider: ProviderId; startedAt: number | null; expiresAt: number | null; expired: boolean } {
   const ttlMinutes = route ? route.conversationTtlMinutes : DEFAULT_CONVERSATION_TTL_MINUTES;
   const active = route && activeConversation(route);
-  const provider = order.find(id => active?.refs[id] !== undefined) ?? order[0] ?? '';
+  const preferred = route?.provider && order.includes(route.provider) ? route.provider : order[0] ?? '';
+  const provider = active?.refs[preferred] !== undefined ? preferred : order.find(id => active?.refs[id] !== undefined) ?? preferred;
   const conversationRef = active?.refs[provider] ?? null;
   const startedAt = active && conversationRef ? active.startedAt : null;
   const expiresAt = startedAt !== null && ttlMinutes !== null ? startedAt + ttlMinutes * 60_000 : null;
@@ -106,6 +107,7 @@ export class RoutingState {
     for (const route of data.routes) {
       if (seen.has(route.contactId)) throw new Error(`Saved state has more than one route for ${route.contactId}.`);
       seen.add(route.contactId);
+      if (route.provider !== null && !known.has(route.provider)) throw unknown(route.provider);
       const owner = ownerOf(route.contactId);
       if (route.defaultProjectId !== null) {
         const project = byId.get(route.defaultProjectId);
@@ -162,14 +164,14 @@ export class RoutingState {
   async setRunning(running: boolean): Promise<void> { this.data.running = running; await this.save(); }
   canonicalId(id: string): string { return this.aliases.get(id) ?? id; }
 
-  /** Provider order and fallback retries. `providers[0]` is the primary. */
+  /** Enabled providers (first = default) and retries before reporting a failure. */
   settings(): AssistantSettings { return structuredClone(this.data.settings); }
   async setSettings(settings: AssistantSettings): Promise<void> {
     const providers = settings.providers;
     if (providers.length === 0 || new Set(providers).size !== providers.length) throw new Error('Choose at least one assistant, each at most once.');
     for (const provider of providers) if (!(provider in this.references)) throw new Error(`Unknown assistant "${provider}".`);
     if (!Number.isInteger(settings.retriesBeforeFallback) || settings.retriesBeforeFallback < 0 || settings.retriesBeforeFallback > MAX_RETRIES_BEFORE_FALLBACK) {
-      throw new Error(`Retries before fallback must be a whole number from 0 to ${MAX_RETRIES_BEFORE_FALLBACK}.`);
+      throw new Error(`Retries before reporting failure must be a whole number from 0 to ${MAX_RETRIES_BEFORE_FALLBACK}.`);
     }
     const options: AssistantSettings['options'] = {};
     for (const [provider, values] of Object.entries(settings.options)) {
@@ -185,6 +187,26 @@ export class RoutingState {
     }
     this.data.settings = { providers: [...providers], retriesBeforeFallback: settings.retriesBeforeFallback, options };
     this.data.limits = {};
+    await this.save();
+  }
+  /** The contact's chosen assistant if it is still enabled, else the default (first enabled) assistant. */
+  providerOf(contactId: string): ProviderId {
+    const enabled = this.data.settings.providers;
+    const chosen = this.routeRecord(contactId)?.provider ?? null;
+    return chosen !== null && enabled.includes(chosen) ? chosen : enabled[0] ?? '';
+  }
+  /** Sets the contact's chosen assistant (must be an enabled provider); creates a paused route when none exists yet. */
+  async setProvider(contactId: string, provider: ProviderId): Promise<void> {
+    contactId = this.canonicalId(contactId);
+    if (!(provider in this.references)) throw new StateRuleError(`Unknown assistant "${provider}".`);
+    if (!this.data.settings.providers.includes(provider)) throw new StateRuleError(`${providerName(provider)} is not enabled.`);
+    const route = this.routeRecord(contactId);
+    if (route) {
+      if (route.provider === provider) return;
+      route.provider = provider;
+    } else {
+      this.data.routes.push({ ...this.pausedRoute({ id: contactId, name: contactId.split('@')[0] || contactId }), provider });
+    }
     await this.save();
   }
   /** When `provider` is usable again, or null when it is not limited now. */
@@ -217,7 +239,7 @@ export class RoutingState {
   }
   private pausedRoute(contact: Contact): RouteRecord {
     return {
-      contactId: contact.id, name: contact.name, enabled: false, error: null, conversationTtlMinutes: DEFAULT_CONVERSATION_TTL_MINUTES,
+      contactId: contact.id, name: contact.name, enabled: false, provider: null, error: null, conversationTtlMinutes: DEFAULT_CONVERSATION_TTL_MINUTES,
       defaultProjectId: null, nextConversationNumber: 1, conversations: [],
     };
   }
@@ -506,6 +528,7 @@ export class RoutingState {
       for (const conversation of [...target.conversations, ...source.conversations]) if (conversation.state === 'active' && conversation !== kept) conversation.state = 'archived';
       for (const conversation of [...source.conversations].sort((a, b) => a.n - b.n)) target.conversations.push({ ...conversation, n: target.nextConversationNumber++ });
       target.defaultProjectId = owner.defaultProjectId ?? peer.defaultProjectId;
+      target.provider = owner.provider ?? peer.provider;
       target.conversationTtlMinutes = ttl;
       target.error ??= source.error;
       target.enabled = (target.enabled || source.enabled) && !target.error;

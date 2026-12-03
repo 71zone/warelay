@@ -13,7 +13,7 @@ For the behavior these interfaces carry, see [delivery](../concepts/delivery.md)
 ## Layout and dependency rule
 
 ```
-src/core/            contracts.ts  application.ts  bridge.ts  state.ts  providers.ts  fallback.ts  handoff.ts  usage-limit.ts  duration.ts  single-flight.ts
+src/core/            contracts.ts  application.ts  bridge.ts  state.ts  providers.ts  router.ts  models.ts  handoff.ts  usage-limit.ts  duration.ts  single-flight.ts
 src/adapters/
   storage/           json-state.ts            StatePersistence on the filesystem
   whatsapp/          whatsapp.ts (factory), directory.ts, inbound/lifecycle helpers
@@ -151,14 +151,14 @@ export function createEcho(): AssistantAdapter {
 }
 ```
 
-Register it in [`src/core/providers.ts`](../../src/core/providers.ts) (`PROVIDERS`: id, name and site origin) and add it to the adapter list in [`src/bootstrap.ts`](../../src/bootstrap.ts). The router (`createFallbackAssistant`) then offers it in the dashboard's assistant order, keeps a conversation and project per contact for it and falls back to it when an earlier provider is limited:
+Register it in [`src/core/providers.ts`](../../src/core/providers.ts) (`PROVIDERS`: id, name and site origin) and add it to the adapter list in [`src/bootstrap.ts`](../../src/bootstrap.ts). The router (`createAssistantRouter`) then makes it available in the dashboard's assistant list and `/model`, keeps a conversation and project per contact for it, and routes contacts who pick it there:
 
 ```ts
 import { createEcho } from './adapters/echo/echo.js';
 // in createApplication():
 const adapters = [createChatGPT({ endpoint, logger, media }), createClaude({ endpoint, logger, media }), createEcho()];
 const store = await RoutingState.load(createJsonStatePersistence(config.dataDir), Object.fromEntries(adapters.map(adapter => [adapter.id, adapter.references])));
-const assistant = createFallbackAssistant({ adapters, port: store, logger });
+const assistant = createAssistantRouter({ adapters, port: store, logger });
 ```
 
 The `RoutingState` and every frontend work unchanged because they only see the contracts. Provider names shown to users come from the registry (`providerName(id)`).
@@ -172,7 +172,7 @@ const application = new Application(
   { configPath, channelName: 'WhatsApp' },   // channel name shown in logs and UI; assistant names come from the provider registry
   store,        // RoutingState.load(persistence, { [provider id]: references, ... })
   channel,      // MessagingAdapter
-  assistant,    // Assistant (createFallbackAssistant over the adapters)
+  assistant,    // Assistant (createAssistantRouter over the adapters)
 );
 ```
 

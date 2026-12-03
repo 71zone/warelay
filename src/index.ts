@@ -1,8 +1,8 @@
 export { Application } from './core/application.js';
 export { RoutingState, DEFAULT_CONVERSATION_TTL_MINUTES } from './core/state.js';
-export { createFallbackAssistant } from './core/fallback.js';
+export { createAssistantRouter } from './core/router.js';
 export { PROVIDERS } from './core/providers.js';
-export { AllProvidersLimitedError, UsageLimitError } from './core/contracts.js';
+export { ProviderUnavailableError, UsageLimitError } from './core/contracts.js';
 export type { ApplicationMetadata, ApplicationServices, ApplicationSnapshot, AssistantView, ProviderView } from './core/application.js';
 export type { Conversation, PersistedState, ProjectRecord, Route, StatePersistence } from './core/state.js';
 export { formatConversationTtl, parseConversationTtl } from './core/duration.js';

@@ -10,7 +10,7 @@ export interface AssistantSettingsScreen { open(): void; close(): void; isOpen()
 interface State { model: SettingsModel; cursor: number; notice: string; busy: boolean }
 
 /**
- * Assistant chooser: a checkbox per provider, its priority position, reordering, a stepper for the retries before falling back and a cycler for each provider's own
+ * Assistant chooser: a checkbox per provider, its list position, reordering, a stepper for the retries before reporting failure and a cycler for each provider's own
  * options. Nothing is typed. It only calls Application.setAssistantSettings, once, when the user saves.
  */
 export function createAssistantSettings(screen: blessed.Widgets.Screen, application: Application, hooks: PickerHooks, frame: blessed.Widgets.Border): AssistantSettingsScreen {
@@ -30,21 +30,21 @@ export function createAssistantSettings(screen: blessed.Widgets.Screen, applicat
       if (item.kind === 'provider') {
         const row = model.rows[item.row]!;
         const position = positionOf(model, item.row);
-        const role = position === null ? 'off' : position === 1 ? 'primary' : `fallback ${position - 1}`;
+        const role = position === null ? 'off' : position === 1 ? 'default' : 'also available';
         text = `${row.enabled ? '[x]' : '[ ]'} ${position ?? ' '}. ${providerName(row.id)}${' '.repeat(Math.max(1, 18 - plain(providerName(row.id)).length))}${role}`;
       } else if (item.kind === 'option') {
         const row = model.rows[item.row]!;
         text = `       ${fit(item.spec.label, 52)}  ◀ ${optionValue(row, item.spec)} ▶`;
-      } else text = `Retries before falling back  ◀ ${model.retries} ▶`;
+      } else text = `Retries before reporting failure  ◀ ${model.retries} ▶`;
       const shown = fit(text, innerWidth - 2);
       return at ? `{cyan-bg}{black-fg} ${blessed.escape(shown)} {/}` : ` ${blessed.escape(shown)}`;
     });
     body.setContent(lines.join('\n'));
     const current = items[cursor];
     const keys = current?.kind === 'provider'
-      ? 'Space on/off · Shift+↑↓ or +/- move up/down the priority'
+      ? 'Space on/off · Shift+↑↓ or +/- move up/down (first = default)'
       : 'Space, ◀ ▶ or +/- change the value';
-    const intro = 'The first enabled assistant is used; when it reports a usage limit or cannot be reached, the next one takes the message until the limit resets.';
+    const intro = 'The first enabled assistant is the default for contacts; each contact switches with /model.';
     footer.setContent([
       ...wrap(intro, innerWidth, 2).map(line => `{gray-fg}${blessed.escape(line)}{/}`),
       state.notice ? `{yellow-fg}${blessed.escape(fit(state.notice, innerWidth))}{/}` : `{cyan-fg}${blessed.escape(keys)}{/}`,

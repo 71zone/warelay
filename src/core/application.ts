@@ -5,7 +5,8 @@ import { handleCommand, MenuStore } from './commands/index.js';
 import type { Assistant, AssistantSettings, Contact, IdentityAlias, IncomingMessage, MessagingAdapter, Project, ProviderId, RecentChat } from './contracts.js';
 import { ConversationService } from './conversations.js';
 import { DENY_ALL_POLICY } from './policy.js';
-import type { AdminPort, CommandContext, ContactId, PolicyPort, WorkspaceProvisioner } from './ports.js';
+import type { AdminPort, CommandContext, ContactId, ModelPort, PolicyPort, WorkspaceProvisioner } from './ports.js';
+import { createModels } from './models.js';
 import { ProjectService } from './projects.js';
 import { providerName, providerOfRef } from './providers.js';
 import { SingleFlight } from './single-flight.js';
@@ -28,7 +29,7 @@ export interface ApplicationServices {
 }
 const NO_WORKSPACES: WorkspaceProvisioner = { supports: () => false, create: async () => ({ ok: false, reason: 'No assistant can create projects.' }) };
 
-/** One configured assistant, in priority order, with the time it is usable again when a usage limit (or repeated failure) took it out of rotation. */
+/** One enabled assistant, with the time it is usable again when a usage limit (or repeated failure) paused it. */
 export interface ProviderView { id: ProviderId; name: string; limitedUntil: number | null }
 export interface AssistantView extends AssistantSettings { providerViews: ProviderView[] }
 
@@ -51,6 +52,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
   readonly conversations: ConversationService;
   readonly projects: ProjectService;
   readonly admin: AdminPort;
+  readonly models: ModelPort;
   private readonly policy: PolicyPort;
   private readonly menus = new MenuStore();
   private readonly contactTasks = new Map<string, Promise<void>>();
@@ -73,17 +75,18 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     this.conversations = new ConversationService(store);
     this.projects = new ProjectService(store, services.provisioner ?? NO_WORKSPACES, this.policy, { ownerContact: () => this.ownerId() });
     this.admin = services.admin ?? createAdmin({ application: this, store, policy: services.policy ?? DENY_ALL_POLICY });
+    this.models = createModels({ store, onChange: () => this.emit('change') });
     this.bridge = new Bridge(store, assistant, channel, text => this.log(text), metadata);
   }
   private ownerId(): ContactId | undefined {
     return this.services.ownerContact ?? this.channel.ownId?.() ?? undefined;
   }
   log(text: string): void { this.emit('log', text); this.emit('change'); }
-  /** Display name of the assistant(s) in use: the configured providers in priority order. */
+  /** Display name of the enabled assistants, default first. */
   assistantName(): string { return this.store.settings().providers.map(providerName).join(' / '); }
-  /** The workspace the contact's default project links on `provider` (the primary by default). */
+  /** The workspace the contact's default project links on `provider` (the default assistant by default). */
   projectRef(route: Route | undefined, provider: ProviderId = this.primaryProvider()): string | null { return route ? this.store.projectRef(route, provider) : null; }
-  /** The contact that owns the project linked to each workspace on `provider` (the primary by default), by workspace ref, leaving out the contact `except`. */
+  /** The contact that owns the project linked to each workspace on `provider` (the default assistant by default), by workspace ref, leaving out the contact `except`. */
   projectOwners(provider: ProviderId = this.primaryProvider(), except?: string): Map<string, { id: string; name: string }> {
     const names = new Map(this.store.routes().map(route => [route.contactId, route.name]));
     const owners = new Map<string, { id: string; name: string }>();
@@ -93,7 +96,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     }
     return owners;
   }
-  /** The provider new contacts and project picks use: the first configured. */
+  /** The default provider for new contacts and project picks: the first enabled. */
   primaryProvider(): ProviderId { return this.store.settings().providers[0] ?? ''; }
   /** Waits until all queued command dispatches and bridge deliveries have completed. */
   async idle(): Promise<void> {
@@ -130,6 +133,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
       conversations: this.conversations,
       projects: this.projects,
       admin: this.admin,
+      models: this.models,
     }, this.menus);
     if (outcome.kind === 'reply') {
       await this.channel.sendReply(incoming.contact.id, [{ type: 'markdown', text: outcome.text }]);
@@ -166,10 +170,10 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     const settings = this.store.settings();
     return { ...settings, providerViews: settings.providers.map(id => ({ id, name: providerName(id), limitedUntil: this.store.limitedUntil(id) })) };
   }
-  /** Chooses the assistants and their order (first = primary) and how often a send that did not leave is retried before the next assistant takes over. */
+  /** Chooses the enabled assistants (first = default for contacts that have not chosen) and how often a send that did not leave is retried before reporting failure. */
   async setAssistantSettings(settings: AssistantSettings): Promise<void> {
     await this.store.setSettings(settings);
-    this.log(`Assistants: ${this.assistantName()}; ${settings.retriesBeforeFallback} retr${settings.retriesBeforeFallback === 1 ? 'y' : 'ies'} before falling back. Contacts keep their saved conversation on each one. Any pause on an assistant is cleared.`);
+    this.log(`Assistants: ${this.assistantName()}; ${settings.retriesBeforeFallback} retr${settings.retriesBeforeFallback === 1 ? 'y' : 'ies'} before reporting failure. Contacts keep their saved conversation on each one. Any pause on an assistant is cleared.`);
   }
   /**
    * Self-healing watchdog. Forwarding the user asked for (the saved running flag) must not stay off because a dependency blipped: whenever it is

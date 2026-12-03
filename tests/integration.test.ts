@@ -171,8 +171,10 @@ test('command replies never forward or enter pending, and commands serialize beh
         { text: 'second question', ref: null },
       ]);
       assert.deepEqual(sent.map(([, text]) => text), [
+        '[CHATGPT]',
         'Reply to first question',
         'Started chat 2 "Second topic". Send `/chats` to see all.',
+        '[CHATGPT]',
         'Reply to second question',
       ]);
       assert.deepEqual(await store.pendingMessages(), []);
@@ -300,15 +302,18 @@ test('WhatsApp inbound quote-routing, rawText command matching, and self-chat ec
       assert.equal(outboundMessages.length, 1);
       assert.match(outboundMessages[0]?.text ?? "", /^\*Commands\*\n`\/help/);
 
-      // 2. Alice starts chat #1 ("Answer 1", id wa-out-2), then switches to chat #2.
+      // 2. Alice starts chat #1 (label wa-out-2, body "Answer 1" wa-out-3), then switches to chat #2.
       ev.emit('messages.upsert', {
         type: 'notify',
         messages: [{ key: { id: 'a-m1', remoteJid: alice.id, fromMe: false }, message: { conversation: 'first topic' }, messageTimestamp: 1_700_000_502, pushName: 'Alice' } as WAMessage],
       });
       await inbound.drain();
       await app.idle();
-      const replyId1 = outboundMessages[1]?.id;
-      assert.equal(replyId1, 'wa-out-2');
+      const labelId1 = outboundMessages[1]?.id;
+      const replyId1 = outboundMessages[2]?.id;
+      assert.equal(outboundMessages[1]?.text, '[CHATGPT]');
+      assert.equal(labelId1, 'wa-out-2');
+      assert.equal(replyId1, 'wa-out-3');
 
       ev.emit('messages.upsert', {
         type: 'notify',
@@ -318,7 +323,7 @@ test('WhatsApp inbound quote-routing, rawText command matching, and self-chat ec
       await app.idle();
       assert.equal(app.conversations.list(alice.id).find(c => c.active)?.n, 2);
 
-      // 3. Alice quotes replyId1 (from chat #1) with a follow-up question -> routes to chat #1 with quote prefix kept!
+      // 3. Alice quotes labelId1 (from chat #1) with a follow-up question -> routes to chat #1 with quote prefix kept!
       ev.emit('messages.upsert', {
         type: 'notify',
         messages: [{
@@ -326,7 +331,7 @@ test('WhatsApp inbound quote-routing, rawText command matching, and self-chat ec
           message: {
             extendedTextMessage: {
               text: 'follow-up on topic 1',
-              contextInfo: { stanzaId: replyId1, quotedMessage: { conversation: 'Answer 1' } },
+              contextInfo: { stanzaId: labelId1, quotedMessage: { conversation: 'Answer 1' } },
             },
           },
           messageTimestamp: 1_700_000_504,

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createJsonStatePersistence } from '../../src/adapters/storage/json-state.js';
 import { chatgptReferences } from '../../src/adapters/chatgpt/references.js';
 import type { Assistant, AssistantAdapter, AssistantReferencePolicy, MessagingAdapter, ReplyBlock } from '../../src/core/contracts.js';
-import { createFallbackAssistant } from '../../src/core/fallback.js';
+import { createAssistantRouter } from '../../src/core/router.js';
 import { RoutingState, type PersistedState, type ProviderReferences, type StatePersistence } from '../../src/core/state.js';
 
 export const aliasPair = { alias: '123456789@lid', canonical: '14155551234@s.whatsapp.net' };
@@ -97,10 +97,10 @@ export function fakeAdapter(overrides: Partial<AssistantAdapter> = {}): Assistan
   };
 }
 
-/** The assistant the bridge and application talk to, over one fake `chatgpt` adapter and a single-provider setting: no fallback, nothing limited. */
+/** The assistant the bridge and application talk to, over one fake `chatgpt` adapter and a single-provider setting: nothing limited. */
 export function fakeAssistant(overrides: Partial<AssistantAdapter> = {}): Assistant {
-  return createFallbackAssistant({
-    adapters: [fakeAdapter(overrides)], logger: () => {},
+  return createAssistantRouter({
+    adapters: [fakeAdapter(overrides)], logger: () => {}, pause: async () => {},
     port: { settings: () => ({ providers: ['chatgpt'], retriesBeforeFallback: 2, options: {} }), limitedUntil: () => null, markLimited: async () => {} },
   });
 }

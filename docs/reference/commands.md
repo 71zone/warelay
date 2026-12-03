@@ -13,6 +13,7 @@ Enabled contacts and the owner's "Message yourself" control chat can run slash c
 | Command | Effect | Capability |
 |---|---|---|
 | `/help [command]` | List allowed commands or show usage | always |
+| `/model [n\|name]` (`/m`) | List enabled assistants or switch your assistant | `model.choose` |
 | `/new [title]` | Start a new active conversation in the default project | `conversation.new` |
 | `/chats` (`/c`) | List conversations with stable numbers and ages | `conversation.list` |
 | `/switch <n\|name>` | Make conversation `n` active (omit target for a pick list) | `conversation.switch` |
@@ -27,7 +28,7 @@ Quoting a warelay reply routes follow-up messages back to that conversation when
 
 ## Policy file
 
-Capabilities, roles and project quotas live in `policy.json` inside your data directory (default `~/.warelay/policy.json`) and reload automatically on valid edits. Built-in roles are `guest` (`chat`, `media` — default on upgrade), `member` (adds `conversation.*`) and `trusted` (adds `project.list`, `project.create`, `project.switch`, `status`).
+Capabilities, roles and project quotas live in `policy.json` inside your data directory (default `~/.warelay/policy.json`) and reload automatically on valid edits. Built-in roles are `guest` (`chat`, `media`, `model.choose`), `member` (adds `conversation.*`) and `trusted` (adds `project.list`, `project.create`, `project.switch`, `status`).
 
 ## Owner commands (control chat only)
 

@@ -10,7 +10,7 @@ export const CAPABILITIES = [
   'chat', 'media',
   'conversation.new', 'conversation.list', 'conversation.switch',
   'project.list', 'project.create', 'project.switch',
-  'project.manage', 'assistant.choose', 'status', 'admin',
+  'project.manage', 'assistant.choose', 'model.choose', 'status', 'admin',
 ] as const;
 export type Capability = typeof CAPABILITIES[number];
 /** Never granted to a contact; honoured only from the owner's control chat. */
@@ -118,4 +118,24 @@ export type CommandOutcome =
   | { kind: 'forward'; conversation?: number }
   | { kind: 'reply'; text: string };
 
-export interface CommandServices { policy: PolicyPort; conversations: ConversationPort; projects: ProjectPort; admin: AdminPort }
+export interface ModelView {
+  /** 1-based position in the enabled assistants list. */
+  n: number;
+  id: ProviderId;
+  name: string;
+  current: boolean;
+  /** Epoch ms until which this assistant is paused, or null when available. */
+  limitedUntil: number | null;
+}
+
+export interface ModelChoice {
+  model: ModelView;
+  changed: boolean;
+}
+
+export interface ModelPort {
+  list(contact: ContactId): ModelView[];
+  choose(contact: ContactId, query: string): Promise<Outcome<ModelChoice>>;
+}
+
+export interface CommandServices { policy: PolicyPort; conversations: ConversationPort; projects: ProjectPort; admin: AdminPort; models: ModelPort }

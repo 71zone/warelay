@@ -7,7 +7,7 @@ import { createJsonStatePersistence } from './adapters/storage/json-state.js';
 import { createPolicyStore } from './adapters/storage/policy-file.js';
 import { createWhatsApp } from './adapters/whatsapp/whatsapp.js';
 import { Application } from './core/application.js';
-import { createFallbackAssistant } from './core/fallback.js';
+import { createAssistantRouter } from './core/router.js';
 import { POLICY_FILE } from './core/policy.js';
 import { RoutingState } from './core/state.js';
 import type { LoadedConfig } from './infrastructure/config.js';
@@ -38,7 +38,7 @@ export async function createApplication(config: LoadedConfig, options: { notBefo
   await policy.start();
   try {
     const provisioner = createWorkspaceProvisioner({ endpoint, logger });
-    const assistant = createFallbackAssistant({ adapters, port: store, logger });
+    const assistant = createAssistantRouter({ adapters, port: store, logger });
     const channel = createWhatsApp({
       authDir: join(config.dataDir, 'whatsapp'), logger, media,
       onMessage: message => { void application?.receive(message); },

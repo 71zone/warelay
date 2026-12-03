@@ -73,7 +73,7 @@ export interface AssistantReferencePolicy {
   normalizeProject(ref: string): string;
   normalizeConversation(ref: string, projectRef: string | null): string;
 }
-/** One assistant provider driven through the browser. The router (fallback.ts) composes several behind {@link Assistant}. */
+/** One assistant provider driven through the browser. The router (router.ts) routes each message to the caller's chosen provider. */
 export interface AssistantAdapter {
   readonly id: ProviderId;
   readonly references: AssistantReferencePolicy;
@@ -102,38 +102,43 @@ export class NotSentError extends Error {}
 
 /**
  * Thrown by an adapter when the provider shows its usage-limit message. `resetAt` is the epoch ms the provider says the limit lifts, null when it names none.
- * Before the prompt was accepted the router moves on to the next provider with the same message; after acceptance the reply fails and only later messages move.
+ * Before the prompt was accepted the router fails with ProviderUnavailableError; after acceptance the reply fails and the provider is marked limited.
  */
 export class UsageLimitError extends Error {
   constructor(readonly provider: ProviderId, readonly resetAt: number | null, message: string) { super(message); }
 }
-/** Every configured provider is over its limit (or failing), so nothing was sent. `resetAt` is the soonest time one of them is usable again. */
-export class AllProvidersLimitedError extends Error {
-  constructor(message: string, readonly resetAt: number | null) { super(message); }
+/** The chosen provider is over its usage limit or kept failing before accepting the prompt, so nothing was sent. */
+export class ProviderUnavailableError extends Error {
+  constructor(
+    readonly provider: ProviderId,
+    readonly resetAt: number | null,
+    readonly reason: 'limit' | 'not-ready',
+    message: string,
+  ) { super(message); }
 }
-/** Provider order and fallback behaviour; persisted with the routing state. `providers[0]` is the primary. */
+/** Enabled providers (first = default for contacts that have not chosen), retries before reporting a failure, and per-provider options; persisted with the routing state. */
 export interface AssistantSettings {
   providers: ProviderId[];
   retriesBeforeFallback: number;
-  /** Per-provider options the registry declares (for example an account index), edited with the order and persisted with it. Absent key = provider default. */
+  /** Per-provider options the registry declares (for example an account index), edited with the list and persisted with it. Absent key = provider default. */
   options: Record<ProviderId, ProviderOptions>;
 }
 export type ProviderOptions = Record<string, string>;
-/** What the bridge talks to: the configured providers behind one fallback policy. */
+/** What the bridge talks to: routes each message to the caller's chosen provider. */
 export interface Assistant {
   start(): Promise<void>;
   stop(): Promise<void>;
   /** Project catalog of one provider (see {@link AssistantAdapter.listProjects}). */
   listProjects(provider: ProviderId, signal?: AbortSignal): Promise<Project[]>;
   reply(input: {
+    /** The provider chosen for this contact. */
+    provider: ProviderId;
     /** The contact's references on every provider; a provider missing from the map holds none. */
     refs: Readonly<Record<ProviderId, ProviderRefs>>;
     /** Recent turns of the contact, oldest first, used to continue the conversation on a provider that has not seen them. */
     history: readonly Turn[];
     text: string;
     attachments: Attachment[];
-    /** A provider is about to receive the message (first choice or a fallback); its name is what logs and notices should say. */
-    onProvider: (provider: ProviderId) => void;
     onConversation: (provider: ProviderId, ref: string) => Promise<void>;
     onSubmitted: (provider: ProviderId) => Promise<void>;
   }): Promise<{ provider: ProviderId; conversationRef: string; text: string; blocks?: ReplyBlock[] }>;

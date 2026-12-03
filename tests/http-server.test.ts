@@ -167,7 +167,7 @@ test('adding a contact enables it, starts forwarding through the guarded path an
     assert.equal(added.status, 200);
     const state = commandState(added);
     const route = state.contacts.find(contact => contact.id === '14155550199@s.whatsapp.net');
-    assert.deepEqual([route?.name, route?.enabled, route?.hasRoute, state.armed, state.enabledCount, state.assistantStatus], ['+14155550199', true, true, true, 1, 'connected']);
+    assert.deepEqual([route?.name, route?.enabled, route?.hasRoute, route?.provider, state.armed, state.enabledCount, state.assistantStatus], ['+14155550199', true, true, 'chatgpt', true, 1, 'connected']);
     assert.equal(harness.calls.assistantStart, 1);
     assert.equal(harness.calls.channelStart, 1);
     assert.deepEqual(harness.calls.sent, []);

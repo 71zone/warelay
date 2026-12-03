@@ -259,3 +259,43 @@ test('a quoted warelay reply routes back to its conversation, even when archived
   assert.equal((await state.resolveConversation(alice.id, target))?.conversation.n, 1, 'an archived conversation addressed on purpose is used as is');
   assert.equal((await state.resolveConversation(alice.id, null))?.conversation.n, 2);
 });
+
+test('per-contact provider persists in state, loads null from earlier v4 files, and falls back to default when disabled', async () => {
+  await withDirectory(async directory => {
+    const legacyV4 = {
+      version: 4, running: false, aliases: [], deliveries: [],
+      settings: { providers: ['chatgpt', 'claude'], retriesBeforeFallback: 2, options: {} },
+      limits: {}, projects: [], projectCounters: {}, pending: [],
+      routes: [{
+        contactId: alice.id, name: 'Alice', enabled: true,
+        conversationTtlMinutes: 1440, error: null, defaultProjectId: null,
+        nextConversationNumber: 1, conversations: [],
+      }],
+    };
+    await writeFile(join(directory, 'state.json'), JSON.stringify(legacyV4));
+    const loaded = await RoutingState.load(
+      (await import('../src/adapters/storage/json-state.js')).createJsonStatePersistence(directory),
+      references,
+    );
+    assert.equal(loaded.route(alice.id)?.provider, null);
+    assert.equal(loaded.providerOf(alice.id), 'chatgpt');
+
+    await loaded.setProvider(alice.id, 'claude');
+    assert.equal(loaded.route(alice.id)?.provider, 'claude');
+    assert.equal(loaded.providerOf(alice.id), 'claude');
+    await assert.rejects(loaded.setProvider(alice.id, 'gemini'), /Unknown assistant/);
+
+    const reloaded = await RoutingState.load(
+      (await import('../src/adapters/storage/json-state.js')).createJsonStatePersistence(directory),
+      references,
+    );
+    assert.equal(reloaded.route(alice.id)?.provider, 'claude');
+    assert.equal(reloaded.providerOf(alice.id), 'claude');
+
+    // Disabling Claude later falls back to the first enabled provider without erasing the stored choice.
+    await reloaded.setSettings({ providers: ['chatgpt'], retriesBeforeFallback: 2, options: {} });
+    assert.equal(reloaded.route(alice.id)?.provider, 'claude');
+    assert.equal(reloaded.providerOf(alice.id), 'chatgpt');
+    await assert.rejects(reloaded.setProvider(alice.id, 'claude'), /not enabled/);
+  });
+});

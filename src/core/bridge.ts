@@ -1,7 +1,10 @@
 import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { AllProvidersLimitedError, NotSentError, type Assistant, type IncomingMessage, type Logger, type MessagingAdapter, type ProviderId } from './contracts.js';
+import { NotSentError, ProviderUnavailableError, type Assistant, type IncomingMessage, type Logger, type MessagingAdapter } from './contracts.js';
+import { formatReply } from './commands/format.js';
+import { COMMANDS } from './commands/table.js';
 import { providerName } from './providers.js';
+import { unavailableWarning } from './router.js';
 import type { PendingMessage, RoutingState } from './state.js';
 
 /** User-facing name of the messaging provider used in log lines and route errors; assistant names come from the provider that handled the message. */
@@ -29,7 +32,7 @@ export class Bridge {
   private readonly pendingReceipts = new Set<Promise<void>>();
   /** Journal keys of the messages this process has accepted and not finished, so a replay never queues one of them a second time. */
   private readonly active = new Set<string>();
-  constructor(private readonly store: RoutingState, private readonly assistant: Assistant, private readonly channel: MessagingAdapter, private readonly logger: Logger, private readonly names: ProviderNames) {}
+  constructor(private readonly store: RoutingState, private readonly assistant: Assistant, private readonly channel: MessagingAdapter, private readonly logger: Logger, private readonly names: ProviderNames, private readonly now: () => number = Date.now) {}
   arm(): void { this.armed = true; }
   disarm(): void { this.armed = false; }
   isArmed(): boolean { return this.armed; }
@@ -123,24 +126,22 @@ export class Bridge {
     const started = performance.now();
     let accepted = false;
     let replied = false;
-    // The assistant that most recently took the message; until one does, the primary.
-    let provider: ProviderId | null = null;
-    const nameOf = (): string => providerName(provider ?? this.store.settings().providers[0] ?? '');
+    const provider = this.store.providerOf(contactId);
+    const assistantName = providerName(provider);
     try {
-      this.logger(`Forwarding a message from ${route.name}.`);
-      const response = await this.retryUnsent(route.name, () => nameOf(), () => this.assistant.reply({
+      this.logger(`Forwarding a message from ${route.name} to ${assistantName}.`);
+      const response = await this.assistant.reply({
+        provider,
         refs: this.store.providerRefs(contactId, conversation.id),
         history: this.store.turns(contactId, conversation.id),
         text: message.text,
         attachments: message.attachments,
-        onProvider: next => { provider = next; },
         onConversation: (next, ref) => this.store.conversation(contactId, conversation.id, next, ref),
         onSubmitted: async submittedBy => {
           accepted = true;
-          provider = submittedBy;
           await this.remember(contactId, conversation.id, { role: 'user', provider: submittedBy, text: message.text || '[attachment]' });
           const receiptStarted = performance.now();
-          this.logger(`${nameOf()} accepted the message from ${route.name} after ${Math.round(receiptStarted - started)}ms; sending ${channelName} read receipt.`);
+          this.logger(`${providerName(submittedBy)} accepted the message from ${route.name} after ${Math.round(receiptStarted - started)}ms; sending ${channelName} read receipt.`);
           const receipt = (async () => {
             try {
               await message.acknowledge();
@@ -152,30 +153,33 @@ export class Bridge {
           this.pendingReceipts.add(receipt);
           void receipt.then(() => this.pendingReceipts.delete(receipt), () => this.pendingReceipts.delete(receipt));
         },
-      }), () => this.assistant.start());
+      });
       replied = true;
-      provider = response.provider;
-      const assistantName = nameOf();
-      this.logger(`${assistantName} reply ready for ${route.name} after ${Math.round(performance.now() - started)}ms.`);
+      const responder = providerName(response.provider);
+      this.logger(`${responder} reply ready for ${route.name} after ${Math.round(performance.now() - started)}ms.`);
       await this.store.conversation(contactId, conversation.id, response.provider, response.conversationRef);
       const blocks = response.blocks ?? [{ type: 'markdown' as const, text: response.text }];
-      if (!response.text.trim() && !blocks.some(block => block.type === 'attachment')) throw new Error(`${assistantName} returned an empty response.`);
+      if (!response.text.trim() && !blocks.some(block => block.type === 'attachment')) throw new Error(`${responder} returned an empty response.`);
       await this.remember(contactId, conversation.id, { role: 'assistant', provider: response.provider, text: response.text });
-      if (!this.armed || !this.store.route(contactId)?.enabled) throw new Error(`Forwarding paused before reply delivery. Response remains in ${assistantName}.`);
+      if (!this.armed || !this.store.route(contactId)?.enabled) throw new Error(`Forwarding paused before reply delivery. Response remains in ${responder}.`);
       const sendStarted = performance.now();
       this.logger(`Sending ${channelName} reply to ${route.name}.`);
-      const sentIds = await this.retryUnsent(route.name, () => channelName, () => this.channel.sendReply(contactId, blocks));
-      await this.rememberReplies(contactId, conversation.id, sentIds);
+      const sentIds: string[] = [];
+      try {
+        sentIds.push(...await this.retryUnsent(route.name, () => channelName, () => this.channel.sendReply(contactId, [{ type: 'markdown', text: `[${responder.toUpperCase()}]` }])));
+        sentIds.push(...await this.retryUnsent(route.name, () => channelName, () => this.channel.sendReply(contactId, blocks)));
+      } finally {
+        await this.rememberReplies(contactId, conversation.id, sentIds);
+      }
       await this.store.finish(key, contactId, 'done');
       this.logger(`Reply sent to ${route.name}; ${channelName} send ${Math.round(performance.now() - sendStarted)}ms, total ${Math.round(performance.now() - started)}ms.`);
     } catch (error) {
       const detail = describe(error);
-      const assistantName = nameOf();
       await this.store.finish(key, contactId, 'failed');
-      if (error instanceof AllProvidersLimitedError) {
+      if (error instanceof ProviderUnavailableError) {
         // Nothing was sent anywhere, but the session itself is healthy: tell the contact once, never replay, keep it enabled.
         this.logger(`${detail} The message from ${route.name} was not sent and will not be replayed; ${route.name} stays enabled.`);
-        await this.tellContact(contactId, route.name, detail);
+        await this.tellContact(contactId, route.name, formatReply(unavailableWarning(error, this.now()), COMMANDS));
         return;
       }
       if (accepted) {

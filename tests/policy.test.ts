@@ -105,7 +105,7 @@ describe('policy file', () => {
     assert.ok(result.ok);
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).defaults, { role: 'guest', projectQuota: 5, projectCreationsPerHour: 3 });
-    assert.deepEqual(result.value.summary(BOB).capabilities, ['chat', 'media']);
+    assert.deepEqual(result.value.summary(BOB).capabilities, ['chat', 'media', 'model.choose']);
     assert.equal(result.value.projectQuota(BOB), 5);
   });
 

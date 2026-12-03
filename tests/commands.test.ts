@@ -5,7 +5,7 @@ import { formatReply } from '../src/core/commands/format.js';
 import {
   CAPABILITIES, OWNER_ONLY_CAPABILITIES,
   type Capability, type CommandContext, type CommandOutcome, type CommandServices,
-  type ContactId, type ContactSummary, type ConversationView, type Outcome, type ProjectView,
+  type ContactId, type ContactSummary, type ConversationView, type ModelView, type Outcome, type ProjectView,
 } from '../src/core/ports.js';
 
 const guest = 'guest@s.whatsapp.net';
@@ -14,9 +14,9 @@ const trusted = 'trusted@s.whatsapp.net';
 const boss = 'boss@s.whatsapp.net';
 const other = 'other@s.whatsapp.net';
 const ROLES: Record<string, readonly Capability[]> = {
-  [guest]: ['chat', 'media'],
-  [member]: ['chat', 'media', 'conversation.new', 'conversation.list', 'conversation.switch'],
-  [trusted]: ['chat', 'media', 'conversation.new', 'conversation.list', 'conversation.switch', 'project.list', 'project.create', 'project.switch', 'status'],
+  [guest]: ['chat', 'media', 'model.choose'],
+  [member]: ['chat', 'media', 'model.choose', 'conversation.new', 'conversation.list', 'conversation.switch'],
+  [trusted]: ['chat', 'media', 'model.choose', 'conversation.new', 'conversation.list', 'conversation.switch', 'project.list', 'project.create', 'project.switch', 'status'],
   [boss]: CAPABILITIES,
 };
 const T0 = 1_000_000;
@@ -41,6 +41,12 @@ function fixture(): Fixture {
   const contacts: ContactSummary[] = [
     { contactId: guest, name: 'Gus', enabled: true, role: 'guest' },
     { contactId: trusted, name: 'Tess', enabled: true, role: 'trusted' },
+  ];
+  let currentModel = 'chatgpt';
+  const modelCatalog = (now = T0): ModelView[] => [
+    { n: 1, id: 'chatgpt', name: 'ChatGPT', current: currentModel === 'chatgpt', limitedUntil: now + 30 * MINUTE },
+    { n: 2, id: 'claude', name: 'Claude', current: currentModel === 'claude', limitedUntil: null },
+    { n: 3, id: 'gemini', name: 'Gemini', current: currentModel === 'gemini', limitedUntil: null },
   ];
   const find = (n: number): ConversationView | undefined => chats.find(view => view.n === n);
   const services: CommandServices = {
@@ -82,6 +88,18 @@ function fixture(): Fixture {
       resolveContact: query => {
         const found = contacts.filter(contact => contact.name.toLowerCase() === query.toLowerCase());
         return found.length === 1 && found[0] ? ok(found[0].contactId) : fail(`No contact "${query}".`);
+      },
+    },
+    models: {
+      list: () => modelCatalog(),
+      choose: async (_contact, query) => {
+        calls.push(`model.choose ${query}`);
+        const trimmed = query.trim().toLowerCase();
+        const found = modelCatalog().find(item => String(item.n) === trimmed || item.id === trimmed || item.name.toLowerCase() === trimmed);
+        if (!found) return fail('Unknown or disabled assistant.');
+        const changed = !found.current;
+        currentModel = found.id;
+        return ok({ model: { ...found, current: true }, changed });
       },
     },
   };
@@ -381,4 +399,34 @@ test('replies mark commands as code and labels as bold, once, and keep prose out
   assert.match(listed, /^\*\*Commands\*\*\n`\/help \[command\]` - /);
   assert.match(listed, /Send `\/help <command>` for usage\.$/);
   assert.equal(formatReply(listed, COMMANDS), listed);
+});
+
+test('/model lists enabled assistants, switches by number, pick menu or name, handles same/unknown, and respects model.choose', async () => {
+  const { send, services, menus, calls } = fixture();
+  const listRaw = await send('/model', { contact: guest });
+  assert.equal(listRaw.kind, 'reply');
+  const listFormatted = listRaw.kind === 'reply' ? listRaw.text : '';
+  assert.match(listFormatted, /^\*\*\[1\]\*\* ChatGPT \*\*\(current\)\*\*, paused until /);
+  assert.match(listFormatted, /\*\*\[2\]\*\* Claude\n\*\*\[3\]\*\* Gemini\nSwitch with `\/model <n>`\.$/);
+  assert.equal(formatReply(listFormatted, COMMANDS), listFormatted);
+
+  // Bare number pick from /model menu works once.
+  const picked = await send('2', { contact: guest });
+  assert.equal(picked.kind, 'reply');
+  assert.equal(picked.kind === 'reply' ? picked.text : '', 'Now using **Claude**. Your next message goes to Claude.');
+  assert.deepEqual(await send('3', { contact: guest }), FORWARD);
+
+  // Alias /m, case-insensitive name, same choice, unknown choice, -h and owner chat.
+  assert.match(replyText(await send('/m GEMINI', { contact: guest })), /Now using Gemini\. Your next message goes to Gemini\./);
+  assert.match(replyText(await send('/model gemini', { contact: guest })), /Already using Gemini\. Nothing changed\./);
+  const unknown = replyText(await send('/model grok', { contact: guest }));
+  assert.match(unknown, /\[3\] Gemini \(current\)/);
+  assert.match(replyText(await send('/m -h', { contact: guest })), /Short form: \/m/);
+  assert.match(replyText(await send('/model chatgpt', asBoss)), /Now using ChatGPT/);
+
+  // Without model.choose (e.g. legacy policy.json without the capability), /model is denied.
+  const restricted: CommandServices = { ...services, policy: { ...services.policy, can: (contact, cap, ownerChat) => cap !== 'model.choose' && services.policy.can(contact, cap, ownerChat) } };
+  const denied = await handleCommand({ contact: guest, ownerChat: false, text: '/model', now: T0 + 10_000 }, restricted, menus);
+  assert.equal(replyText(denied), 'Not available to you.');
+  assert.deepEqual(calls, ['model.choose 2', 'model.choose GEMINI', 'model.choose gemini', 'model.choose grok', 'model.choose chatgpt']);
 });

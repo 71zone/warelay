@@ -25,7 +25,9 @@ export interface ContactView {
   hasRoute: boolean;
   /** Last error that paused this contact, if any. */
   error: string | null;
-  /** The project on the primary assistant. */
+  /** The assistant this contact uses (chosen if still enabled, else the default). */
+  provider: string;
+  /** The project on the default assistant. */
   projectRef: string | null;
   /** The project on each enabled assistant, by provider id. */
   projectRefs: Record<string, string | null>;
@@ -40,7 +42,7 @@ export interface ContactView {
 
 export interface StateView {
   app: { channelName: string; assistantName: string };
-  /** Assistants in priority order (first = primary); `limitedUntil` is set while one is out of rotation. */
+  /** Enabled assistants (first = default); `limitedUntil` is set while one is paused. */
   assistant: { providers: { id: string; name: string; limitedUntil: number | null }[]; retriesBeforeFallback: number };
   armed: boolean;
   channelStatus: string;
@@ -63,12 +65,15 @@ export function buildState(application: Application, now = Date.now()): StateVie
     const route = routes.get(contact.id);
     const chat = chats.get(contact.id);
     const { ttlMinutes, conversationRef, startedAt, expiresAt, expired } = conversationLifecycle(route, order, now);
+    const chosen = route?.provider ?? null;
+    const provider = chosen !== null && order.includes(chosen) ? chosen : order[0] ?? '';
     return {
       id: contact.id,
       name: visibleText(contact.name, 120) || contact.id,
       enabled: route?.enabled === true,
       hasRoute: route !== undefined,
       error: route?.error ? publicMessage(route.error, 'Forwarding stopped.') : null,
+      provider,
       projectRef: application.projectRef(route, order[0] ?? ''),
       projectRefs: Object.fromEntries(order.map(id => [id, application.projectRef(route, id)])),
       ttlMinutes,

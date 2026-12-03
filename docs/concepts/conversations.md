@@ -25,7 +25,7 @@ Each contact can be bound to a ChatGPT project, chosen by name from a live list 
 
 ## Several assistants
 
-With [fallback assistants](delivery.md#fallback-assistants) configured, a contact holds one saved conversation, and one optional project, **per assistant**. A reference belongs to the assistant whose site it points at (`https://chatgpt.com/...`, `https://claude.ai/chat/<id>` or `https://claude.ai/project/<id>`); the picker (G) lists the projects of the primary assistant and P (F6) cycles to the next one. Conversation lifetime and expiry apply to each assistant's conversation from its own start. Setting a project on one assistant leaves the others untouched. Older saved ChatGPT conversations and projects migrate to ChatGPT's slot unchanged.
+With [per-contact assistants](delivery.md#per-contact-assistants) configured, a contact holds one saved conversation, and one optional project, **per assistant**, and switches assistant with `/model`. A reference belongs to the assistant whose site it points at (`https://chatgpt.com/...`, `https://claude.ai/chat/<id>` or `https://claude.ai/project/<id>`); the picker (G) lists the projects of the default assistant and P (F6) cycles to the next one. Conversation lifetime and expiry apply to each assistant's conversation from its own start. Setting a project on one assistant leaves the others untouched. Older saved ChatGPT conversations and projects migrate to ChatGPT's slot unchanged.
 
 ## Lifetime
 

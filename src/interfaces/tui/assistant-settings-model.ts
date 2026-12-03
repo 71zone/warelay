@@ -1,7 +1,7 @@
 import type { AssistantSettings, ProviderId, ProviderOptions } from '../../core/contracts.js';
 import { MAX_RETRIES_BEFORE_FALLBACK, PROVIDERS, providerOptionSpecs, type ProviderOptionSpec } from '../../core/providers.js';
 
-/** One provider on the assistants screen: every registered provider is listed, enabled or not; the enabled ones, in list order, are the priority order. */
+/** One provider on the assistants screen: every registered provider is listed, enabled or not; the first enabled one is the default. */
 export interface SettingsRow { id: ProviderId; enabled: boolean; options: ProviderOptions }
 export interface SettingsModel { rows: SettingsRow[]; retries: number }
 /** One selectable line: a provider (toggle, reorder), one of its options (cycle) or the retries (step). */
@@ -30,7 +30,7 @@ export function settingsItems(model: SettingsModel): SettingsItem[] {
   return items;
 }
 
-/** 1-based position of an enabled provider in the priority order, null for a disabled one. */
+/** 1-based position of an enabled provider in the list, null for a disabled one. */
 export function positionOf(model: SettingsModel, row: number): number | null {
   const target = model.rows[row];
   if (!target?.enabled) return null;

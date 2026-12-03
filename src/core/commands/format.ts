@@ -5,7 +5,7 @@ const SUBWORDS = ['new', 'none', 'rename', 'retire', 'restore', 'retry', 'all', 
 const CODE_SPAN = /(`[^`\n]+`)/;
 const LABEL = /^(Usage:|Example:|Short form:|Did you mean:)/;
 const ITEM = /^\[(?:\d+|[A-D])\]/;
-const STATE = /\((?:active|current|archived)\)/g;
+const STATE = /(?<!\*\*)\((?:active|current|archived)\)(?!\*\*)/g;
 
 function escapeForRegExp(word: string): string { return word.replace(/[|\\^$.*+?()[\]{}]/g, '\\$&'); }
 

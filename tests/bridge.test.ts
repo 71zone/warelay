@@ -31,7 +31,11 @@ test('routes distinct contacts to persistent conversations and suppresses redeli
     bridge.receive(incoming('a')); bridge.receive(incoming('b', bob)); bridge.receive(incoming('c')); bridge.receive(incoming('a'));
     await bridge.idle();
     assert.deepEqual(calls, [null, null, 'https://chatgpt.com/c/convo-1']);
-    assert.deepEqual(replies, [[alice.id, 'Answer Question a'], [bob.id, 'Answer Question b'], [alice.id, 'Answer Question c']]);
+    assert.deepEqual(replies, [
+      [alice.id, '[CHATGPT]'], [alice.id, 'Answer Question a'],
+      [bob.id, '[CHATGPT]'], [bob.id, 'Answer Question b'],
+      [alice.id, '[CHATGPT]'], [alice.id, 'Answer Question c'],
+    ]);
     const restarted = bridgeOf(await loadState(directory), assistant, channel); restarted.arm();
     restarted.receive(incoming('a')); await restarted.idle();
     assert.equal(calls.length, 3);
@@ -134,7 +138,7 @@ test('a failed read receipt does not resend the prompt or prevent the completed 
     bridge.receive(incoming('receipt-failure', alice, async () => { receiptAttempts++; throw new Error('Receipt connection failed'); })); await bridge.idle();
     assert.equal(submissions, 1);
     assert.equal(receiptAttempts, 1);
-    assert.deepEqual(replies, ['Answer']);
+    assert.deepEqual(replies, ['[CHATGPT]', 'Answer']);
     assert.equal(store.route(alice.id)?.enabled, true);
     assert.ok(logs.includes('WhatsApp read receipt failed for Alice: Receipt connection failed'));
   });
@@ -157,7 +161,7 @@ test('a message is retried on its own while the provider provably has not receiv
     await assistant.start(); repairs = 0;
     const bridge = bridgeOf(store, assistant, channel); bridge.arm();
     bridge.receive(incoming('retry')); await bridge.idle();
-    assert.deepEqual({ attempts, repairs, sends }, { attempts: 3, repairs: 2, sends: 2 });
+    assert.deepEqual({ attempts, repairs, sends }, { attempts: 3, repairs: 2, sends: 3 });
     assert.equal(store.route(alice.id)?.enabled, true);
   });
 });
@@ -182,10 +186,13 @@ test('colon-containing contact ids and identical raw delivery keys for different
     const second: IncomingMessage = { id: '1', contact: long, text: 'from long', attachments: [], acknowledge: async () => {} };
     bridge.receive(first); bridge.receive(second); bridge.receive(first); bridge.receive(second);
     await bridge.idle();
-    assert.deepEqual(replies, [['chan', 'Answer from short'], ['chan:a', 'Answer from long']]);
+    assert.deepEqual(replies, [
+      ['chan', '[CHATGPT]'], ['chan', 'Answer from short'],
+      ['chan:a', '[CHATGPT]'], ['chan:a', 'Answer from long'],
+    ]);
     const restarted = bridgeOf(await loadState(directory), assistant, channel); restarted.arm();
     restarted.receive(first); restarted.receive(second); await restarted.idle();
-    assert.equal(replies.length, 2);
+    assert.equal(replies.length, 4);
   });
 });
 

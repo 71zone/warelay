@@ -31,15 +31,22 @@ export function providerOption(options: Record<string, string> | undefined, id: 
 }
 /** The provider every contact used before providers were configurable; saved references without a provider belong to it. */
 export const LEGACY_PROVIDER: ProviderId = 'chatgpt';
-/** How long a provider that failed without naming a reset time stays out of rotation. */
+/** How long a provider that failed without naming a reset time stays paused. */
 export const DEFAULT_COOLDOWN_MS = 30 * 60_000;
-/** How long a provider stays out of rotation after it kept failing before accepting a prompt (tab, composer or BrowserOS problem, not a usage limit). */
+/** How long a provider stays paused after it kept failing before accepting a prompt (tab, composer or BrowserOS problem, not a usage limit). */
 export const NOT_READY_COOLDOWN_MS = 3 * 60_000;
 export const DEFAULT_RETRIES_BEFORE_FALLBACK = 2;
 export const MAX_RETRIES_BEFORE_FALLBACK = 10;
 
 export function providerOptionSpecs(id: ProviderId): readonly ProviderOptionSpec[] { return PROVIDERS.find(provider => provider.id === id)?.options ?? []; }
 export function providerName(id: ProviderId): string { return PROVIDERS.find(provider => provider.id === id)?.name ?? id; }
+
+/** Formats an epoch timestamp for contact messages and lists (`6:30 PM` today, or `Nov 18, 6:30 PM` on another day). */
+export function formatClock(time: number, now = Date.now()): string {
+  const date = new Date(time);
+  const today = new Date(now).toDateString() === date.toDateString();
+  return today ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : date.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
 
 /** The provider whose site a saved reference points at, or undefined when it matches none (an opaque reference). */
 export function providerOfRef(ref: string): ProviderId | undefined {

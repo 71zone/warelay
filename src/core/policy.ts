@@ -61,7 +61,7 @@ const DEFAULT_DOCUMENT = {
   version: 1,
   defaults: { role: 'guest', projectQuota: DEFAULT_PROJECT_QUOTA, projectCreationsPerHour: DEFAULT_CREATIONS_PER_HOUR },
   roles: {
-    guest: { allow: ['chat', 'media'] },
+    guest: { allow: ['chat', 'media', 'model.choose'] },
     member: { extends: 'guest', allow: ['conversation.new', 'conversation.list', 'conversation.switch'] },
     trusted: { extends: 'member', allow: ['project.list', 'project.create', 'project.switch', 'status'] },
   },

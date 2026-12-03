@@ -151,6 +151,7 @@ export async function runTui(application: Application, options: { canRestart?: b
       const chat = data.chats.find(item => item.id === contact.id);
       const life = conversationLifecycle(route, data.assistant.providers, Date.now());
       const state = route?.error ? '{red-fg}Paused after an error{/}' : route?.enabled ? '{green-fg}Enabled{/}' : '{yellow-fg}Not forwarding{/}';
+      const effectiveProvider = route?.provider && data.assistant.providers.includes(route.provider) ? route.provider : data.assistant.providers[0] ?? '';
       const projects = data.assistant.providers.map(id => `Project (${clean(providerName(id))}): ${application.projectRef(route, id) ? clean(application.projectRef(route, id) ?? '') : 'none · standalone chats'}`);
       const ttl = `Lifetime: ${life.ttlMinutes === null ? 'never expires' : `${formatConversationTtl(life.ttlMinutes)} fixed from first chat reference`}`;
       const expiry = !life.conversationRef ? 'Chat: new one starts on next message'
@@ -162,6 +163,7 @@ export async function runTui(application: Application, options: { canRestart?: b
         `{bold}${clean(contact.name)}{/bold}`,
         clean(contact.id),
         `${state}${route?.enabled && !data.armed ? ' · globally paused' : ''}`,
+        ...(effectiveProvider ? [`Assistant: ${clean(providerName(effectiveProvider))}`] : []),
         ...(route?.error ? [`{red-fg}${clean(route.error)}{/}`] : []),
         ...projects, ttl, expiry,
         ...(life.conversationRef ? [`Chat (${clean(providerName(life.provider))}): ${clean(life.conversationRef)}`] : []),

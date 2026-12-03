@@ -10,7 +10,7 @@ description: Panels, keys, prompts, the project picker and what pausing does in 
 
 ## Panels
 
-- **Status bar.** The last confirmed WhatsApp and BrowserOS connection states, whether forwarding is active, and the assistants in priority order. The one in use is green; an assistant that hit its usage limit, or kept failing before accepting a prompt, shows `ChatGPT paused until 3:45 PM` until then.
+- **Status bar.** The last confirmed WhatsApp and BrowserOS connection states, whether forwarding is active, and the enabled assistants (default first). An assistant that hit its usage limit, or kept failing before accepting a prompt, shows `ChatGPT paused until 3:45 PM` until then.
 - **Directory.** Saved contacts and known chats. Views `1`, `2` and `3` below switch what it lists.
 - **Sessions.** Each configured contact, whether it has a saved, new or expired conversation, whether it has a project on each enabled assistant (`ChatGPT ✓ Claude –`), and its lifetime.
 - **Details.** The selected contact's JID, project, conversation lifetime, expiry time, conversation URL and any failure.
@@ -36,7 +36,7 @@ What each panel's data means: [Conversations](../concepts/conversations.md), [De
 | B | Check that BrowserOS is reachable and a ChatGPT composer is available, without sending a prompt (a signed-out page can still show one; the project picker reports a signed-out login) |
 | G | Open the searchable project picker for the selected contact. A tab strip shows every enabled assistant (`●` marks one that already has a project for this contact); Left/Right, F6 or P switch assistant, and each assistant keeps its own project (see below) |
 | T | Set the selected contact's fixed conversation lifetime: minutes, `90m`, `12h`, `3d` or `never`; empty means 24h |
-| O | Open the Assistants screen (no typing): a checkbox per assistant with its priority position (`1. ChatGPT primary`, `2. Claude fallback 1`), Space switches it on or off (at least one stays on), Shift+Up/Down or `+`/`-` move it up or down the priority, Left/Right or `+`/`-` step the retries before falling back (0 to 10, default 2) and cycle an assistant's own options (Gemini: Google account index 0 to 3), Enter or S saves, Esc cancels. Saved in `state.json`; see [Fallback assistants](../concepts/delivery.md#fallback-assistants) |
+| O | Open the Assistants screen (no typing): a checkbox per assistant with its position (`1. ChatGPT default`, `2. Claude also available`), Space switches it on or off (at least one stays on), Shift+Up/Down or `+`/`-` reorder the list (first = default for contacts), Left/Right or `+`/`-` step the retries before reporting failure (0 to 10, default 2) and cycle an assistant's own options (Gemini: Google account index 0 to 3), Enter or S saves, Esc cancels. Saved in `state.json`; see [Per-contact assistants](../concepts/delivery.md#per-contact-assistants) |
 | X | Restart warelay in the same terminal. It waits for any in-progress reply to finish, releases the data-directory lock, and a fresh process starts and resumes enabled sessions without pressing R. The new process picks up a rebuilt `dist/` or a changed config. WhatsApp allows one connection per linked device, so there is a gap of a few seconds while it relaunches; messages sent during the gap are forwarded once it reconnects. A message that arrives while the old process is still finishing a reply is not forwarded. |
 | Q or Ctrl-C | Quit and retain settings |
 
