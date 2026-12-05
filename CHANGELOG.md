@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.0](https://github.com/71zone/warelay/compare/warelay-v1.2.0...warelay-v1.3.0) (2026-12-05)
+
+
+### Features
+
+* log every inbound WhatsApp message and every one that is ignored ([a90a3af](https://github.com/71zone/warelay/commit/a90a3afdc1b687b6f9547cb94863eb3ac94cbcbf))
+* write a rotating log file and a structured event log, add warelay stats ([e962d58](https://github.com/71zone/warelay/commit/e962d585e4af62fc953e7538ece75c38a8887330))
+
+
+### Bug Fixes
+
+* reopen the delivery tab when BrowserOS reports it gone ([1b430b8](https://github.com/71zone/warelay/commit/1b430b82ea0cec1ba826d64a5234562792f05458))
+
 ## [1.2.0](https://github.com/71zone/warelay/compare/warelay-v1.1.1...warelay-v1.2.0) (2026-12-03)
 
 
