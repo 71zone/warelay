@@ -50,6 +50,8 @@ export interface BrowserSession {
   navigate(url: string): Promise<void>;
   /** Reconnects after an expired MCP session and puts the app-owned delivery tab back on `url`. */
   reconnect(url: string): Promise<void>;
+  /** Forgets the held delivery tab after BrowserOS reports it gone (closed by the user), so the next use opens a new one. */
+  forgetPage(): void;
   /** Cancels any catalog read, closes the delivery tab and disconnects. */
   stop(): Promise<void>;
   /**
@@ -141,6 +143,7 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
     run,
     evaluate: (script, argument) => run(`const result = await browser.page(${JSON.stringify(pageId)}).evaluateInPage(${script}${argument === undefined ? '' : `,${JSON.stringify(argument)}`}); return result.value;`),
     get connected() { return client !== null; },
+    forgetPage() { pageId = null; groupId = null; currentUrl = null; },
     get pageId() { return pageId; },
     get currentUrl() { return currentUrl; },
     set currentUrl(url) { currentUrl = url; },

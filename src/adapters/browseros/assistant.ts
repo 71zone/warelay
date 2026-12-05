@@ -219,8 +219,10 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
         try {
           try { before = await submit(); }
           catch (error) {
-            if (!isExpiredSession(error) || submitted) throw error;
-            await browser.reconnect(target); before = await submit();
+            if (submitted) throw error;
+            if (isExpiredSession(error)) { await browser.reconnect(target); before = await submit(); }
+            else if (/Unknown page \d+/.test(error instanceof Error ? error.message : String(error))) { browser.forgetPage(); before = await submit(); }
+            else throw error;
           }
         } catch (error) {
           // Files staged in the composer would ride along with whatever is sent from this page next, so a failure before submission discards the page state.
