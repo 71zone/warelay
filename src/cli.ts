@@ -3,6 +3,7 @@ import { stdin, stdout } from 'node:process';
 import { serveUntilStopped } from './serve.js';
 import { readOrCreateOwnerToken } from './interfaces/http/auth.js';
 import { runTui } from './interfaces/tui/tui.js';
+import { renderStats } from './infrastructure/stats.js';
 import { openRuntime } from './bootstrap.js';
 import { parseCommandLine, usage } from './infrastructure/arguments.js';
 import { defaultConfigPath, loadConfig } from './infrastructure/config.js';
@@ -16,6 +17,7 @@ ${usage}
   warelay setup          Run the guided setup again (browser, ChatGPT, WhatsApp, first contact)
   warelay serve          Headless owner web dashboard (single user, no terminal needed)
   warelay token          Print the owner login token for the web dashboard
+  warelay stats [name]   Per-contact and overall usage, latency and failures from the event log
 Config: ${defaultConfigPath}
 
 Terminal dashboard keys:
@@ -135,8 +137,9 @@ async function printToken(configPath: string | undefined): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const { command, config } = parseCommandLine(process.argv.slice(2));
+  const { command, config, target } = parseCommandLine(process.argv.slice(2));
   if (command === 'help') { stdout.write(help); return; }
+  if (command === 'stats') { stdout.write(renderStats((await loadConfig(config)).dataDir, target)); return; }
   if (command === 'serve') return runServer(config);
   if (command === 'token') return printToken(config);
   // A restart relaunches the same command line; setup already ran, so the new process opens the dashboard.

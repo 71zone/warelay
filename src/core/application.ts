@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { createAdmin, type AdminPolicyPort } from './admin.js';
 import { Bridge, type ProviderNames } from './bridge.js';
+import type { BridgeEvent } from './events.js';
 import { handleCommand, MenuStore } from './commands/index.js';
 import type { Assistant, AssistantSettings, Contact, IdentityAlias, IncomingMessage, MessagingAdapter, Project, ProviderId, RecentChat } from './contracts.js';
 import { ConversationService } from './conversations.js';
@@ -46,7 +47,7 @@ export interface ApplicationSnapshot {
 
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
-export class Application extends EventEmitter<{ change: []; log: [message: string]; qr: [text: string] }> {
+export class Application extends EventEmitter<{ change: []; log: [message: string]; qr: [text: string]; event: [event: BridgeEvent] }> {
   private readonly bridge: Bridge;
   /** The contact's conversations, projects and admin operations: one service layer for the terminal, the HTTP API and the WhatsApp commands. */
   readonly conversations: ConversationService;
@@ -76,7 +77,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     this.projects = new ProjectService(store, services.provisioner ?? NO_WORKSPACES, this.policy, { ownerContact: () => this.ownerId() });
     this.admin = services.admin ?? createAdmin({ application: this, store, policy: services.policy ?? DENY_ALL_POLICY });
     this.models = createModels({ store, onChange: () => this.emit('change') });
-    this.bridge = new Bridge(store, assistant, channel, text => this.log(text), metadata);
+    this.bridge = new Bridge(store, assistant, channel, text => this.log(text), metadata, Date.now, event => this.emit('event', event));
   }
   private ownerId(): ContactId | undefined {
     return this.services.ownerContact ?? this.channel.ownId?.() ?? undefined;
@@ -121,6 +122,9 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     await this.bridge.contactIdle(canonical);
     if (this.closed) return;
     if (!ownerChat && this.store.route(canonical)?.enabled !== true) return;
+    const info = { contactId: canonical, name: incoming.contact.name };
+    const raw = (incoming.rawText ?? incoming.text).trim();
+    this.emit('event', { t: Date.now(), ...info, type: 'message_in', messageId: incoming.id, chars: raw.length, attachments: incoming.attachments.length, owner: ownerChat });
     const ctx: CommandContext = {
       contact: canonical,
       ownerChat,
@@ -136,6 +140,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
       models: this.models,
     }, this.menus);
     if (outcome.kind === 'reply') {
+      if (raw.startsWith('/') || ownerChat) this.emit('event', { t: Date.now(), ...info, type: 'command', command: raw.split(/\s+/)[0]!.slice(0, 40), ok: true });
       await this.channel.sendReply(incoming.contact.id, [{ type: 'markdown', text: outcome.text }]);
       this.emit('change');
       return;

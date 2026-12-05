@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { NotSentError, ProviderUnavailableError, type Assistant, type IncomingMessage, type Logger, type MessagingAdapter } from './contracts.js';
+import type { EventSink } from './events.js';
 import { formatReply } from './commands/format.js';
 import { COMMANDS } from './commands/table.js';
 import { providerName } from './providers.js';
@@ -32,7 +33,7 @@ export class Bridge {
   private readonly pendingReceipts = new Set<Promise<void>>();
   /** Journal keys of the messages this process has accepted and not finished, so a replay never queues one of them a second time. */
   private readonly active = new Set<string>();
-  constructor(private readonly store: RoutingState, private readonly assistant: Assistant, private readonly channel: MessagingAdapter, private readonly logger: Logger, private readonly names: ProviderNames, private readonly now: () => number = Date.now) {}
+  constructor(private readonly store: RoutingState, private readonly assistant: Assistant, private readonly channel: MessagingAdapter, private readonly logger: Logger, private readonly names: ProviderNames, private readonly now: () => number = Date.now, private readonly events: EventSink = () => {}) {}
   arm(): void { this.armed = true; }
   disarm(): void { this.armed = false; }
   isArmed(): boolean { return this.armed; }
@@ -128,7 +129,9 @@ export class Bridge {
     let replied = false;
     const provider = this.store.providerOf(contactId);
     const assistantName = providerName(provider);
+    const emit = (event: Record<string, unknown>): void => this.events({ t: Date.now(), contactId, name: route.name, ...event } as Parameters<EventSink>[0]);
     try {
+      emit({ type: 'forward_start', messageId: message.id, provider, conversation: conversation.id });
       this.logger(`Forwarding a message from ${route.name} to ${assistantName}.`);
       const response = await this.assistant.reply({
         provider,
@@ -141,6 +144,7 @@ export class Bridge {
           accepted = true;
           await this.remember(contactId, conversation.id, { role: 'user', provider: submittedBy, text: message.text || '[attachment]' });
           const receiptStarted = performance.now();
+          emit({ type: 'accepted', messageId: message.id, provider: submittedBy, ms: Math.round(receiptStarted - started) });
           this.logger(`${providerName(submittedBy)} accepted the message from ${route.name} after ${Math.round(receiptStarted - started)}ms; sending ${channelName} read receipt.`);
           const receipt = (async () => {
             try {
@@ -156,6 +160,7 @@ export class Bridge {
       });
       replied = true;
       const responder = providerName(response.provider);
+      emit({ type: 'reply_ready', messageId: message.id, provider: response.provider, ms: Math.round(performance.now() - started), chars: response.text.length });
       this.logger(`${responder} reply ready for ${route.name} after ${Math.round(performance.now() - started)}ms.`);
       await this.store.conversation(contactId, conversation.id, response.provider, response.conversationRef);
       const blocks = response.blocks ?? [{ type: 'markdown' as const, text: response.text }];
@@ -172,10 +177,12 @@ export class Bridge {
         await this.rememberReplies(contactId, conversation.id, sentIds);
       }
       await this.store.finish(key, contactId, 'done');
+      emit({ type: 'sent', messageId: message.id, provider: response.provider, sendMs: Math.round(performance.now() - sendStarted), totalMs: Math.round(performance.now() - started) });
       this.logger(`Reply sent to ${route.name}; ${channelName} send ${Math.round(performance.now() - sendStarted)}ms, total ${Math.round(performance.now() - started)}ms.`);
     } catch (error) {
       const detail = describe(error);
       await this.store.finish(key, contactId, 'failed');
+      emit({ type: 'failed', messageId: message.id, provider, stage: error instanceof ProviderUnavailableError ? 'unavailable' : accepted ? 'after_accept' : 'before_accept', ms: Math.round(performance.now() - started), error: detail.slice(0, 300) });
       if (error instanceof ProviderUnavailableError) {
         // Nothing was sent anywhere, but the session itself is healthy: tell the contact once, never replay, keep it enabled.
         this.logger(`${detail} The message from ${route.name} was not sent and will not be replayed; ${route.name} stays enabled.`);
@@ -221,6 +228,7 @@ export class Bridge {
       try { return await operation(); }
       catch (error) {
         if (!(error instanceof NotSentError) || !this.armed || Date.now() - began >= RETRY_WINDOW_MS) throw error;
+        if (attempt === 1 || attempt % 5 === 0) this.events({ t: Date.now(), contactId: '', name: contact, type: 'retry', provider: provider(), error: describe(error).slice(0, 300) });
         if (attempt === 1 || attempt % 5 === 0) this.logger(`${provider()} is not ready (${describe(error)}); retrying the message for ${contact} on its own. Nothing was sent yet.`);
         await sleep(Math.min(2000 * 2 ** (attempt - 1), MAX_RETRY_DELAY_MS));
         if (repair) {

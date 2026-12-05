@@ -7,6 +7,7 @@ import { createJsonStatePersistence } from './adapters/storage/json-state.js';
 import { createPolicyStore } from './adapters/storage/policy-file.js';
 import { createWhatsApp } from './adapters/whatsapp/whatsapp.js';
 import { Application } from './core/application.js';
+import { createEventFile, createLogFile } from './infrastructure/log-file.js';
 import { createAssistantRouter } from './core/router.js';
 import { POLICY_FILE } from './core/policy.js';
 import { RoutingState } from './core/state.js';
@@ -88,6 +89,9 @@ export async function openRuntime(config: LoadedConfig, options: OpenRuntimeOpti
   try {
     const prepared = options.prepare ? await options.prepare(config) : config;
     application = await createApplication(prepared, { notBeforeSeconds: options.notBeforeSeconds });
+    const writeLog = createLogFile(prepared.dataDir);
+    application.on('log', writeLog);
+    application.on('event', createEventFile(prepared.dataDir));
     restoreConsole = routeConsoleOutput(message => application.log(message));
   } catch (error) {
     restoreConsole?.();
