@@ -74,6 +74,9 @@ export function createInbound(options: InboundOptions): Inbound {
   const forwarded = new Set<string>();
   const sentByUs = new Set<string>();
 
+  /** The WhatsApp content kinds of a message (for example `conversation` or `audioMessage`), never its text. */
+  function kindOf(message: WAMessage): string { return Object.keys(message.message ?? {}).filter(key => key !== 'messageContextInfo').join(',') || 'empty'; }
+
   async function resolveIncomingJid(message: WAMessage): Promise<string | null> {
     const remote = message.key.remoteJid;
     if (!remote || !isOneToOneUserJid(remote)) return null;
@@ -110,7 +113,8 @@ export function createInbound(options: InboundOptions): Inbound {
       return attachments && { text: withQuote(message, image.caption), rawText: image.caption, quotedReplyId, attachments };
     }
     const text = extractText(message);
-    return text === undefined ? undefined : { text: withQuote(message, text), rawText: text, quotedReplyId, attachments: [] };
+    if (text === undefined) { logger(`Ignored a ${contactName} message that has no text or photo (${kindOf(message)}); only text and photos are forwarded.`); return undefined; }
+    return { text: withQuote(message, text), rawText: text, quotedReplyId, attachments: [] };
   }
 
   function rememberIn(set: Set<string>, id: string): void {
@@ -237,7 +241,7 @@ export function createInbound(options: InboundOptions): Inbound {
       for (const message of ordered) {
         try {
           const jid = await resolveIncomingJid(message);
-          if (!jid) continue;
+          if (!jid) { if (!message.key.fromMe) logger(`Ignored a message from ${message.key.remoteJid ?? 'an unknown chat'}: not a one-to-one chat (${kindOf(message)}).`); continue; }
           recordChat(jid, message);
           chats.set(jid, [...chats.get(jid) ?? [], message]);
         } catch (error) {
@@ -260,6 +264,7 @@ export function createInbound(options: InboundOptions): Inbound {
   return {
     attach(ev): () => void {
       const onUpsert = (upsert: BaileysEventMap["messages.upsert"]): void => {
+        if (upsert.type === "notify" && upsert.messages.length === 1) for (const message of upsert.messages) if (!message.key.fromMe) logger(`WhatsApp message from ${message.key.remoteJid ?? '?'} (${upsert.type}, ${kindOf(message)}).`);
         if (upsert.type === "append" || upsert.messages.length > 1) logger(`WhatsApp delivered ${upsert.messages.length} ${upsert.type === "append" ? "offline " : ""}message(s).`);
         enqueue(upsert.messages, upsert.type === "append");
       };
