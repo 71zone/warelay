@@ -65,3 +65,28 @@ export function parseResetAt(text: string, now: number): number | null {
   }
   return null;
 }
+
+/**
+ * Page script (async, evaluateInPage) for when a prompt could not be sent and the usual places held no limit notice: the provider may have moved or reworded it.
+ * It looks at every visible block of text outside the conversation turns and the composer's editable area, takes the innermost block of at most 400 characters
+ * that reads like a usage-limit notice, and returns `{ limit, seen }`. `seen` is the text of the first visible dialog, alert or status region (at most 200
+ * characters), so a notice this pattern does not know can still be read in the log.
+ */
+export const visibleNoticeScript = String.raw`() => {
+  const pattern = new RegExp(${JSON.stringify(usageLimitSource)}, 'i');
+  const clean = (text) => (text || '').replace(/\s+/g, ' ').trim();
+  const visible = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+  const skip = '[data-message-author-role],[data-testid^="conversation-turn"],[contenteditable],textarea,script,style,nav,aside';
+  let limit = null;
+  let seen = null;
+  const nodes = document.body ? document.body.querySelectorAll('*') : [];
+  for (let index = 0; index < nodes.length && index < 6000; index++) {
+    const node = nodes[index];
+    if (node.closest(skip) || !visible(node)) continue;
+    const text = clean(node.textContent);
+    if (!text || text.length > 400) continue;
+    if (!seen && node.matches('[role="dialog"],[role="alertdialog"],[role="alert"],[role="status"]')) seen = text.slice(0, 200);
+    if (!limit && pattern.test(text) && !Array.from(node.children).some(child => pattern.test(clean(child.textContent)))) limit = text;
+  }
+  return { limit, seen };
+}`;

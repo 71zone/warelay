@@ -2,7 +2,7 @@ import { setTimeout } from 'node:timers/promises';
 import { z } from 'zod';
 import { NotSentError, UsageLimitError, type AssistantAdapter, type AssistantReferencePolicy, type Attachment, type Logger, type Project, type ProviderId, type ReplyBlock } from '../../core/contracts.js';
 import { lostContent } from '../../core/coverage.js';
-import { parseResetAt } from '../../core/usage-limit.js';
+import { parseResetAt, visibleNoticeScript } from '../../core/usage-limit.js';
 import { parseLocalMcpEndpoint } from '../../infrastructure/loopback.js';
 import type { MediaStore } from '../../infrastructure/media.js';
 import { isExpiredSession } from './mcp.js';
@@ -227,6 +227,12 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
         } catch (error) {
           // Files staged in the composer would ride along with whatever is sent from this page next, so a failure before submission discards the page state.
           if (input.attachments.length > 0 && !submitted) browser.currentUrl = null;
+          // The usual places held no limit notice, but the provider may have moved or reworded it: look at everything visible before calling this a plain failure.
+          if (!submitted && !(error instanceof UsageLimitError)) {
+            const page = await browser.evaluate(visibleNoticeScript).then(value => z.object({ limit: z.string().nullable(), seen: z.string().nullable() }).parse(value), () => null);
+            if (page?.limit) throw limited(page.limit);
+            if (page?.seen) options.logger(`${name} showed: ${page.seen}`);
+          }
           // Nothing reached the provider unless the submit click itself was attempted, so the bridge may safely try this same message again.
           if (attempting || submitted || error instanceof NotSentError || error instanceof UsageLimitError) throw error;
           throw new NotSentError(error instanceof Error ? error.message : String(error), { cause: error });
