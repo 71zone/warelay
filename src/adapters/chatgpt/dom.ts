@@ -99,7 +99,7 @@ export const sendFallbackScript = String.raw`() => {
 export const composerAttachmentsScript = String.raw`() => {
   const root = document.querySelector('[data-composer-attachments]');
   return {
-    tiles: root ? (root.querySelectorAll('[class*="composer-attachment-surface"]').length || root.querySelectorAll('button[aria-label^="Remove"],[role="button"]').length) : 0,
+    tiles: root ? (root.querySelectorAll('div.composer-attachment-surface').length || root.querySelectorAll('button[aria-label^="Remove"]').length || root.querySelectorAll('[role="button"]').length) : 0,
     uploading: root ? root.querySelectorAll('[role="progressbar"],[aria-busy="true"]').length : 0,
     error: document.querySelector('[role="alert"]')?.textContent?.trim() || null,
   };
