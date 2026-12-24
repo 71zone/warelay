@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.3.0](https://github.com/71zone/warelay/compare/warelay-v1.2.0...warelay-v1.3.0) (2026-12-24)
+
+
+### Features
+
+* log every inbound WhatsApp message and every one that is ignored ([a90a3af](https://github.com/71zone/warelay/commit/a90a3afdc1b687b6f9547cb94863eb3ac94cbcbf))
+* write a rotating log file and a structured event log, add warelay stats ([e962d58](https://github.com/71zone/warelay/commit/e962d585e4af62fc953e7538ece75c38a8887330))
+
+
+### Bug Fixes
+
+* count one attachment tile once ([df481ec](https://github.com/71zone/warelay/commit/df481ec4ea1642706cd7764b1252911e2cd11420))
+* find a usage-limit notice anywhere on the page when a send fails ([56c7bbc](https://github.com/71zone/warelay/commit/56c7bbc4573e5e5ef6802c39636fb94216cb25ca))
+* read attachment tiles and the Send button without relying on ChatGPT's roles ([d4c7ce3](https://github.com/71zone/warelay/commit/d4c7ce3156117b135288021438dd113a8a775e5c))
+* reopen the delivery tab when BrowserOS reports it gone ([1b430b8](https://github.com/71zone/warelay/commit/1b430b82ea0cec1ba826d64a5234562792f05458))
+* retry the ChatGPT Send click while the button is still disabled ([5f1a38a](https://github.com/71zone/warelay/commit/5f1a38a9ec0615e95d64918f038dd8b966859fa4))
+
 ## [1.2.0](https://github.com/71zone/warelay/compare/warelay-v1.1.1...warelay-v1.2.0) (2026-12-03)
 
 
