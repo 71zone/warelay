@@ -81,11 +81,26 @@ export const revealLatestTurnScript = revealScript({ locate: locateAssistant, va
  * still uploading contains a [role="progressbar"] (its "Uploading <name>" spinner). The Send button stays enabled during an upload, so this is the only
  * reliable readiness signal.
  */
+/**
+ * Page script used when the interactive snapshot offers no button named Send (a renamed or unlabelled button). It looks for the composer's submit control by
+ * structure instead of name: the enabled submit button of the composer form (or one tagged `send-button`) that is not a voice, dictate or attach control.
+ * Returns 'clicked', 'disabled' (found, but not enabled yet) or 'missing'. A disabled control is never clicked, so it can never submit twice.
+ */
+export const sendFallbackScript = String.raw`() => {
+  const form = document.querySelector('form[data-type="unified-composer"],form[data-chatgpt-composer],main form') || document.querySelector('form');
+  const pool = [...document.querySelectorAll('[data-testid="send-button"],[data-testid*="send"]'), ...(form ? form.querySelectorAll('button[type="submit"]') : [])];
+  const button = pool.find(node => node.tagName === 'BUTTON' && !/voice|dictate|attach|add files|model|stop/i.test(node.getAttribute('aria-label') || ''));
+  if (!button) return 'missing';
+  if (button.disabled || button.getAttribute('aria-disabled') === 'true') return 'disabled';
+  button.click();
+  return 'clicked';
+}`;
+
 export const composerAttachmentsScript = String.raw`() => {
   const root = document.querySelector('[data-composer-attachments]');
   return {
-    tiles: root ? root.querySelectorAll('[role="button"]').length : 0,
-    uploading: root ? root.querySelectorAll('[role="progressbar"]').length : 0,
+    tiles: root ? (root.querySelectorAll('[class*="composer-attachment-surface"]').length || root.querySelectorAll('button[aria-label^="Remove"],[role="button"]').length) : 0,
+    uploading: root ? root.querySelectorAll('[role="progressbar"],[aria-busy="true"]').length : 0,
     error: document.querySelector('[role="alert"]')?.textContent?.trim() || null,
   };
 }`;
@@ -118,5 +133,5 @@ export function uploadScript(pageId: number, pathPattern: string, files: string[
 export function submitScript(pageId: number, pathPattern: string, text: string, attachments: number): string {
   const fill = text ? `await page.fill(editor.ref,${JSON.stringify(text)}); ` : '';
   const staged = attachments > 0 ? `const held=(await page.evaluateInPage(${composerAttachmentsScript})).value; if(held.tiles!==${attachments}||held.uploading>0) throw new Error('Attachments are not ready in the composer; no prompt submitted.'); ` : '';
-  return `${guard(pathPattern)}const page=browser.page(${pageId}); const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); const editor=snap.refs.find(ref=>ref.role==='textbox' && ${composerName}.test(ref.name)); if(!editor) throw new Error('ChatGPT composer unavailable; check login.'); ${fill}let filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); ${staged}let clicked=false; for(let tries=0;tries<12&&!clicked;tries++){ if(tries>0){ await page.evaluateInPage(()=>new Promise(done=>setTimeout(done,500))); filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); } const send=filled.refs.find(ref=>ref.role==='button' && /^(Send|Send message|Send prompt)$/i.test(ref.name)); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); try{ await page.click(send.ref); clicked=true; }catch(error){ if(!/disabled/i.test(String(error&&error.message||error))) throw error; } } if(!clicked) throw new Error('ChatGPT Send button stayed disabled; no prompt submitted.'); return {url:(await page.snapshot({mode:'interactive'})).url};`;
+  return `${guard(pathPattern)}const page=browser.page(${pageId}); const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); const editor=snap.refs.find(ref=>ref.role==='textbox' && ${composerName}.test(ref.name)); if(!editor) throw new Error('ChatGPT composer unavailable; check login.'); ${fill}let filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); ${staged}let clicked=false; for(let tries=0;tries<12&&!clicked;tries++){ if(tries>0){ await page.evaluateInPage(()=>new Promise(done=>setTimeout(done,500))); filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('ChatGPT left the expected destination; no prompt submitted.'); } const send=filled.refs.find(ref=>ref.role==='button' && /^(Send|Send message|Send prompt|Send now|Submit)\b/i.test(ref.name)); if(send){ try{ await page.click(send.ref); clicked=true; }catch(error){ if(!/disabled/i.test(String(error&&error.message||error))) throw error; } } else { const found=(await page.evaluateInPage(${sendFallbackScript})).value; if(found==='clicked') clicked=true; } } if(!clicked) throw new Error('ChatGPT Send button not found or stayed disabled; no prompt submitted.'); return {url:(await page.snapshot({mode:'interactive'})).url};`;
 }

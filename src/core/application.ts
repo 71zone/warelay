@@ -77,7 +77,12 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     this.projects = new ProjectService(store, services.provisioner ?? NO_WORKSPACES, this.policy, { ownerContact: () => this.ownerId() });
     this.admin = services.admin ?? createAdmin({ application: this, store, policy: services.policy ?? DENY_ALL_POLICY });
     this.models = createModels({ store, onChange: () => this.emit('change') });
-    this.bridge = new Bridge(store, assistant, channel, text => this.log(text), metadata, Date.now, event => this.emit('event', event));
+    this.bridge = new Bridge(store, assistant, channel, text => this.log(text), metadata, Date.now, event => this.emit('event', event), text => this.notifyOwner(text));
+  }
+  /** Sends `text` to the owner's own chat; nothing happens while the owner's account is not known yet. */
+  private async notifyOwner(text: string): Promise<void> {
+    const owner = this.ownerId();
+    if (owner !== undefined) await this.channel.sendReply(owner, [{ type: 'markdown', text }]);
   }
   private ownerId(): ContactId | undefined {
     return this.services.ownerContact ?? this.channel.ownId?.() ?? undefined;
