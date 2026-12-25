@@ -221,6 +221,8 @@ export const chatgptExtractionScript = String.raw`(targetUserId) => {
 
   // The reader stamps each table, card or widget it returns with data-wab-shot="<id>" and lists it in result.shots (kind and the index of its block), so the adapter
   // can screenshot the element that ChatGPT drew when the table is too big for text.
+  // Stamps of earlier replies are still on the page and their ids restart at 1, so a stale one would be found instead of this reply's.
+  for (const name of ['data-wab-shot', 'data-wab-asset']) for (const el of document.querySelectorAll('[' + name + ']')) el.removeAttribute(name);
   let nextShot = 0;
   const addShot = (el, kind) => {
     const id = ++nextShot;

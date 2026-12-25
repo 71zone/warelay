@@ -50,13 +50,37 @@ export async function openMcp(endpoint: URL, signal?: AbortSignal): Promise<McpC
   } catch (error) { await client.close().catch(() => undefined); throw signal?.aborted ? signal.reason : error; }
 }
 
-/** Largest result, in characters, a BrowserOS script returns inline unless the caller asks for more. */
+/** Inline result size asked of BrowserOS unless the caller asks for more. Current servers clamp it to 150000 bytes and save anything larger (see readSavedValue). */
 const DEFAULT_RESULT_CHARS = 500000;
+/** Bytes read per read_output call; the server's own maximum. */
+const SAVED_CHUNK_BYTES = 65536;
+
+const savedOutput = z.object({ writtenToFile: z.literal(true), output: z.object({ id: z.string(), parts: z.array(z.object({ name: z.string() })) }) });
+const savedChunk = z.object({ data: z.string(), eof: z.boolean(), nextOffset: z.number().nullable().optional() });
+const savedResult = z.object({ structuredContent: z.object({ value: z.unknown() }) });
+
+/** Reads the value of a run result that was too large to return inline: BrowserOS keeps it as a JSON part and serves it in slices through its read_output tool. */
+async function readSavedValue(connection: Pick<McpConnection, 'client' | 'runName'>, saved: z.infer<typeof savedOutput>, session: string | undefined, signal?: AbortSignal): Promise<unknown> {
+  const part = saved.output.parts.find(item => item.name === 'result.json');
+  if (!part) throw new Error('BrowserOS saved a large result without its value.');
+  const slices: Buffer[] = [];
+  for (let offset = 0; ;) {
+    const result = await connection.client.callTool({ name: connection.runName.replace(/run$/, 'read_output'), arguments: { outputId: saved.output.id, part: part.name, encoding: 'base64', offset, limit: SAVED_CHUNK_BYTES, ...(session ? { session } : {}) } }, undefined, { timeout: 35000, signal })
+      .catch((error: unknown) => { throw signal?.aborted ? signal.reason : error; });
+    if (result.isError) throw new Error('BrowserOS could not return a large result.');
+    const slice = savedChunk.parse(result.structuredContent);
+    slices.push(Buffer.from(slice.data, 'base64'));
+    if (slice.eof) break;
+    if (!slice.nextOffset || slice.nextOffset <= offset) throw new Error('BrowserOS returned an incomplete large result.');
+    offset = slice.nextOffset;
+  }
+  return savedResult.parse(JSON.parse(Buffer.concat(slices).toString('utf8'))).structuredContent.value;
+}
 
 /**
  * Runs one BrowserOS script; returns its value and the logical task handle the server reported, if any.
  * `signal` cancels the wait and rejects with the signal's reason. The SDK only abandons the request: the underlying HTTP exchange ends when the caller closes the client.
- * `maxChars` raises the cap on the size of the returned value (BrowserOS accepts up to 2000000), for scripts that return binary data as base64.
+ * `maxChars` asks for a larger inline result, for scripts that return binary data as base64; a value over the server's cap is read back in slices.
  */
 export async function runScript(connection: Pick<McpConnection, 'client' | 'runName'>, code: string, session: string | undefined, signal?: AbortSignal, maxChars = DEFAULT_RESULT_CHARS): Promise<{ value: unknown; session: string | undefined }> {
   signal?.throwIfAborted();
@@ -79,7 +103,8 @@ export async function runScript(connection: Pick<McpConnection, 'client' | 'runN
   if (!parsed.success) throw new Error('Unsupported BrowserOS run response. Update BrowserOS Neo and check the MCP endpoint.');
   const next = typeof raw === 'object' && raw !== null && 'session' in raw && typeof raw.session === 'string' ? raw.session : session;
   if (!parsed.data.ok) throw new Error(`BrowserOS operation failed: ${JSON.stringify(parsed.data.error ?? 'unknown error')}`);
-  return { value: parsed.data.value, session: next };
+  const saved = savedOutput.safeParse(raw);
+  return { value: saved.success ? await readSavedValue(connection, saved.data, next, signal) : parsed.data.value, session: next };
 }
 
 /** Re-attaches a fresh MCP session to an existing app-owned tab group by opening a blank tab in it, which makes the group's pages ours again. */

@@ -111,6 +111,8 @@ export function markdownExtractionScript(spec: MarkdownExtraction): string {
     return { type: 'table', header: padded[0], rows: padded.slice(1) };
   };
 
+  // Stamps of earlier replies are still on the page and their ids restart at 1, so a stale one would be found instead of this reply's.
+  for (const name of ['data-wab-shot', 'data-wab-asset']) for (const el of document.querySelectorAll('[' + name + ']')) el.removeAttribute(name);
   let nextShot = 0;
   const addShot = (el, kind) => {
     const id = ++nextShot;

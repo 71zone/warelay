@@ -10,9 +10,9 @@ export const MAX_SHOT_SLICES = 4;
 export const MAX_REPLY_SHOTS = 4;
 /** Longest side of one picture, in device pixels. */
 export const MAX_SHOT_PIXELS = 4000;
-/** Largest base64 payload that one capture may bring back through BrowserOS (its result cap is 2000000 characters, see SHOT_RESULT_CHARS). */
+/** Largest base64 payload that one capture may bring back through BrowserOS (see SHOT_RESULT_CHARS). */
 const MAX_SHOT_CHARS = 1_800_000;
-/** `maxChars` requested for a capture call; the default 500000 is too small for several slices. */
+/** `maxChars` requested for a capture call. */
 export const SHOT_RESULT_CHARS = 2_000_000;
 /** CSS pixels kept free at the top of the viewport (the provider's header) and at the bottom (its composer and disclaimer): a picture never reaches into them. */
 const SAFE_TOP = 72;

@@ -7,7 +7,8 @@ export const composerName = /Ask|Message|ChatGPT|New chat in/i;
 /**
  * Page-script prelude shared by the inspection and extraction scripts: finds the newest turn, or the turn of `targetUserId`, and binds
  * `main`, `userId`, `assistantId`, `turn` and `holder` (the container of the turn's last assistant message, null when there is none).
- * A text reply carries the message id on `holder` itself; an image-only reply carries it on the `[data-response-body]` inside `holder`.
+ * A text reply carries the message id on `holder` itself; an image-only reply carries it on the `[data-response-body]` inside `holder`, and may have
+ * no assistant heading at all, so the turn's response body stands in for the heading.
  * ChatGPT's app shell keeps the pages a tab navigated through mounted but inactive, each with its own `<main>`; the active page's one is read.
  * Only turns near the viewport are mounted (ChatGPT virtualizes the rest), so a turn far below a long earlier reply can be absent from the page:
  * revealLatestTurnScript brings it back.
@@ -22,9 +23,9 @@ export const locateAssistant = String.raw`
   const userId = user?.parentElement?.querySelector('[data-chatgpt-search-message-ids]')?.getAttribute('data-chatgpt-search-message-ids')?.trim().split(/\s+/)[0] || null;
   const region = user?.closest('[data-content-search-turn-key]');
   const assistant = region ? Array.from(region.querySelectorAll('[data-conversation-role="assistant"]')).at(-1) : null;
-  const holder = assistant?.parentElement || null;
+  const holder = (assistant || (region ? Array.from(region.querySelectorAll('[data-response-body]')).at(-1) : null))?.parentElement || null;
   const assistantId = (holder?.getAttribute('data-chatgpt-search-message-ids') || holder?.querySelector('[data-chatgpt-search-message-ids]')?.getAttribute('data-chatgpt-search-message-ids'))?.trim().split(/\s+/)[0] || null;
-  const turn = assistant?.closest('[data-talvt-turn-state]');
+  const turn = holder?.closest('[data-talvt-turn-state]');
 `;
 
 /**

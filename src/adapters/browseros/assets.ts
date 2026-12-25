@@ -9,8 +9,8 @@ import { MAX_REPLY_SHOTS, captureShot } from './shots.js';
 
 /** Most images and files delivered for one reply; further ones are logged, reported in the reply and skipped. */
 export const MAX_REPLY_ASSETS = 6;
-/** Raw bytes moved per BrowserOS call. Base64 inflates it by a third, which must stay under the 500000-character result cap of runScript. */
-const CHUNK_BYTES = 256 * 1024;
+/** Raw bytes moved per BrowserOS call. Base64 inflates it by a third, which must stay under the 150000 bytes BrowserOS returns inline. */
+const CHUNK_BYTES = 96 * 1024;
 
 /**
  * Page script that stages one stamped asset (see an extraction script such as chatgptExtractionScript) as a Blob in `window.__wabAssets`. An image is fetched from its own
@@ -26,10 +26,23 @@ const stageAssetScript = String.raw`async (id) => {
     if (!el) return { error: 'The asset is no longer on the page.' };
     let blob;
     let name = null;
+    let transparent = false;
     if (el.tagName === 'IMG') {
       const response = await fetch(el.currentSrc || el.src, { credentials: 'include' });
       if (!response.ok) return { error: 'HTTP ' + response.status };
       blob = await response.blob();
+      const bitmap = blob.type === 'image/jpeg' ? null : await createImageBitmap(blob).catch(() => null);
+      if (bitmap) {
+        // Any clearly see-through area counts; a few soft edge pixels do not.
+        const canvas = new OffscreenCanvas(64, 64);
+        const context = canvas.getContext('2d');
+        context.drawImage(bitmap, 0, 0, 64, 64);
+        bitmap.close();
+        const pixels = context.getImageData(0, 0, 64, 64).data;
+        let clear = 0;
+        for (let index = 3; index < pixels.length; index += 4) if (pixels[index] < 128) clear++;
+        transparent = clear > 40;
+      }
     } else {
       const { promise, resolve, reject } = Promise.withResolvers();
       const proto = HTMLAnchorElement.prototype;
@@ -49,7 +62,7 @@ const stageAssetScript = String.raw`async (id) => {
       name = captured.name;
     }
     (window.__wabAssets = window.__wabAssets || {})[id] = blob;
-    return { size: blob.size, mime: blob.type, name };
+    return { size: blob.size, mime: blob.type, name, transparent };
   } catch (error) {
     return { error: String((error && error.message) || error) };
   }
@@ -72,7 +85,7 @@ const readChunkScript = String.raw`async ({ id, offset, length }) => {
 const releaseScript = String.raw`(id) => { if (window.__wabAssets) delete window.__wabAssets[id]; return true; }`;
 
 const failure = z.object({ error: z.string() });
-const staged = z.union([failure, z.object({ size: z.number(), mime: z.string(), name: z.string().nullable() })]);
+const staged = z.union([failure, z.object({ size: z.number(), mime: z.string(), name: z.string().nullable(), transparent: z.boolean() })]);
 const chunk = z.union([failure, z.object({ data: z.string() })]);
 
 const mimeByExtension: Record<string, string> = {
@@ -136,7 +149,8 @@ async function fetchAsset(asset: Extraction['assets'][number], context: AssetCon
   } finally {
     await handle.close();
   }
-  return { kind: kindOf(mimeType), path, fileName: basename(path), mimeType };
+  // A chat photo is re-encoded without transparency, which would put a background back on a cut-out; as a document the file arrives untouched.
+  return { kind: result.transparent ? 'document' : kindOf(mimeType), path, fileName: basename(path), mimeType };
 }
 
 /**
