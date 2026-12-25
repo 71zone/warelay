@@ -73,7 +73,8 @@ export const geminiInspectionScript = String.raw`(targetUserId) => {
   const replyIsNotice = !!targetUserId && text.length <= 300 && !!noticeOf(text);
   if (!limit && replyIsNotice) limit = noticeOf(text);
   const error = textsOf('[role="alert"],snack-bar-container,mat-snack-bar-container,simple-snack-bar').find(value => !noticeOf(value)) || null;
-  return {url:location.href,userId,assistantId:response ? ((markdown && markdown.id) || turn.id || 'pending') : null,text:replyIsNotice ? '' : text,complete:finished && !replyIsNotice,busy,error,limit,media};
+  const asked = turn ? turn.querySelector('user-query') : null;
+  return {url:location.href,userId,prompt:asked ? (asked.innerText || '').slice(0, 4000) : null,assistantId:response ? ((markdown && markdown.id) || turn.id || 'pending') : null,text:replyIsNotice ? '' : text,complete:finished && !replyIsNotice,busy,error,limit,media};
 }`;
 
 /**

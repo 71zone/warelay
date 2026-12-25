@@ -43,6 +43,7 @@ export async function createApplication(config: LoadedConfig, options: { notBefo
     const channel = createWhatsApp({
       authDir: join(config.dataDir, 'whatsapp'), logger, media,
       onMessage: message => { void application?.receive(message); },
+      onPhotoLost: (contact, reason) => { void application?.photoLost(contact, reason); },
       onStatus: status => application?.setChannelStatus(status),
       onUpdate: () => application?.emit('change'),
       onIdentity: alias => { void application?.linkIdentity(alias).catch(error => logger(error instanceof Error ? error.message : String(error))); },

@@ -5,7 +5,7 @@ import type { MediaStore } from "../../infrastructure/media.js";
 import { createDirectorySaver } from "./autosave.js";
 import { createConnection, createLinkState } from "./connection.js";
 import { Directory } from "./directory.js";
-import { createInbound, type Forwarding } from "./inbound.js";
+import { createInbound, type Forwarding, type PhotoLoss } from "./inbound.js";
 import { createDirectoryIngest } from "./ingestion.js";
 import { createOutbound, type OutboundTiming } from "./outbound.js";
 
@@ -26,6 +26,8 @@ export interface WhatsAppOptions {
   outboundTiming?: Partial<OutboundTiming>;
   /** Which chats are forwarded and which messages the delivery journal already holds. Their messages are accepted for 24 hours regardless of the link's cutoff. */
   forwarding?: Forwarding;
+  /** Called when a photo of a forwarded contact could not be taken in. */
+  onPhotoLost?: (contact: Contact, reason: PhotoLoss) => void;
 }
 
 const DIRECT_NUMBER = /^[1-9]\d{6,14}@s\.whatsapp\.net$/;
@@ -37,7 +39,7 @@ export function createWhatsApp(options: WhatsAppOptions): MessagingAdapter {
   const saver = createDirectorySaver(directory, logger, options.onUpdate);
   const ingest = createDirectoryIngest(directory, { onIdentity: options.onIdentity, changed: saver.schedule });
   const link = createLinkState();
-  const inbound = createInbound({ directory, ingest, saver, link, logger, onMessage, media: options.media, forwarding: options.forwarding });
+  const inbound = createInbound({ directory, ingest, saver, link, logger, onMessage, media: options.media, forwarding: options.forwarding, onPhotoLost: options.onPhotoLost });
   const sendReply = createOutbound({ link, media: options.media, logger, timing: options.outboundTiming, onSent: inbound.rememberSent });
   const connection = createConnection({
     authDir, logger, link, directory, ingest, saver, onStatus, onQr: options.onQr, notBeforeSeconds: options.notBeforeSeconds,

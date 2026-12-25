@@ -66,7 +66,9 @@ export const chatgptInspectionScript = String.raw`(targetUserId) => {
   if (!limit && replyIsNotice) limit = noticeOf(replyText);
   const alert = main.querySelector('[role="alert"]')?.textContent?.trim() || null;
   const error = alert && !noticeOf(alert) ? alert : null;
-  return {url:location.href,userId,assistantId,text:replyIsNotice ? '' : replyText,complete:completeTurn && !replyIsNotice,busy,error,limit,media};
+  // The node with the user role is only a hidden "You said:" heading; the message itself is its sibling that carries the message id.
+  const asked = user?.parentElement?.querySelector('[data-chatgpt-search-message-ids]');
+  return {url:location.href,userId,prompt:asked ? (asked.innerText || '').slice(0, 4000) : null,assistantId,text:replyIsNotice ? '' : replyText,complete:completeTurn && !replyIsNotice,busy,error,limit,media};
 }`;
 
 /**

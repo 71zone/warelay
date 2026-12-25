@@ -101,6 +101,11 @@ export interface AssistantAdapter {
  * the bridge retry on its own: any other failure may have reached the provider, and repeating it could duplicate the message.
  */
 export class NotSentError extends Error {}
+/**
+ * A {@link NotSentError} caused by the contact's own saved chat or project (gone, or still answering an earlier prompt). It says nothing about the provider, so
+ * other contacts must not be held up by it.
+ */
+export class ContactPageError extends NotSentError {}
 
 /**
  * Thrown by an adapter when the provider shows its usage-limit message. `resetAt` is the epoch ms the provider says the limit lifts, null when it names none.
@@ -109,12 +114,12 @@ export class NotSentError extends Error {}
 export class UsageLimitError extends Error {
   constructor(readonly provider: ProviderId, readonly resetAt: number | null, message: string) { super(message); }
 }
-/** The chosen provider is over its usage limit or kept failing before accepting the prompt, so nothing was sent. */
+/** The chosen provider is over its usage limit, kept failing before accepting the prompt, or could not open this contact's own chat (`chat`), so nothing was sent. */
 export class ProviderUnavailableError extends Error {
   constructor(
     readonly provider: ProviderId,
     readonly resetAt: number | null,
-    readonly reason: 'limit' | 'not-ready',
+    readonly reason: 'limit' | 'not-ready' | 'chat',
     message: string,
   ) { super(message); }
 }

@@ -79,7 +79,7 @@ export const claudeInspectionScript = String.raw`(targetUserId) => {
   const isLimit = (value) => limitPattern.test(value) && !/length|độ dài/i.test(value);
   const limit = textsOf('[data-testid="hub-composer-notices"],[data-cds-dock-group],[data-cds-dock-card],[data-testid="message-warning"],[role="alert"],[role="status"]').find(isLimit) || null;
   const error = textsOf('[role="alert"],[data-testid="hub-turn-failure-announcer"],[data-testid="failed-send-status-region"]').find(value => !isLimit(value)) || null;
-  return {url:location.href,userId,assistantId:assistant ? (assistant.getAttribute('data-turn-key') || assistant.id || null) : null,text,complete,busy,error,limit,media};
+  return {url:location.href,userId,prompt:user ? (user.innerText || '').slice(0, 4000) : null,assistantId:assistant ? (assistant.getAttribute('data-turn-key') || assistant.id || null) : null,text,complete,busy,error,limit,media};
 }`;
 
 /**

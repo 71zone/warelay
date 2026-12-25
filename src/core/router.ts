@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  NotSentError, ProviderUnavailableError, UsageLimitError,
+  ContactPageError, NotSentError, ProviderUnavailableError, UsageLimitError,
   type Assistant, type AssistantAdapter, type AssistantSettings, type Logger, type ProviderId,
 } from './contracts.js';
 import { handoffPrompt } from './handoff.js';
@@ -33,9 +33,12 @@ function unavailableLog(provider: ProviderId, reason: 'limit' | 'not-ready', res
     : `${name} has reached its usage limit; it resets at ${formatClock(resetAt, now)}.`;
 }
 
-/** Warning message sent to a contact when their chosen assistant is paused due to a usage limit or repeated failures. */
+/** Warning message sent to a contact when their chosen assistant is paused due to a usage limit or repeated failures, or cannot open their chat. */
 export function unavailableWarning(error: Pick<ProviderUnavailableError, 'provider' | 'resetAt' | 'reason'>, now = Date.now()): string {
   const name = providerName(error.provider);
+  if (error.reason === 'chat') {
+    return `I could not open your chat on **${name}**. Try again in a few minutes, start a new chat with /new or switch with /model.`;
+  }
   if (error.reason === 'not-ready') {
     return `**${name}** is not answering right now. Try again in a few minutes or switch with /model.`;
   }
@@ -47,7 +50,7 @@ export function unavailableWarning(error: Pick<ProviderUnavailableError, 'provid
 /**
  * Routes each message to the single provider chosen by the caller. No automatic fallback is performed: if the chosen
  * provider hits its usage limit or keeps failing before accepting the prompt, it is paused globally and
- * {@link ProviderUnavailableError} is thrown. Providers other than the default start only when first needed.
+ * {@link ProviderUnavailableError} is thrown. A failure of the contact's own chat or project pauses nothing. Providers other than the default start only when first needed.
  */
 export function createAssistantRouter(options: RouterOptions): Assistant {
   const { port, logger } = options;
@@ -136,6 +139,10 @@ export function createAssistantRouter(options: RouterOptions): Assistant {
             await pause(RETRY_PAUSE_MS * 2 ** (failures - 1));
             await adapter.start().then(() => { started.add(adapter.id); }, () => undefined);
             continue;
+          }
+          if (error instanceof ContactPageError) {
+            logger(`${name} could not open this contact's chat (${error.message}). Nothing was sent; other contacts are not affected.`);
+            throw new ProviderUnavailableError(adapter.id, null, 'chat', `${name} could not open this contact's chat: ${error.message}`);
           }
           const until = now() + NOT_READY_COOLDOWN_MS;
           cooldowns.set(adapter.id, { until, reason: 'not-ready', resetAt: until });

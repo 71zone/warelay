@@ -158,6 +158,13 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     }
     this.bridge.receive(outcome.conversation === undefined ? incoming : { ...incoming, conversation: outcome.conversation });
   }
+  /** Tells an enabled contact that a photo it sent never reached the assistant. */
+  async photoLost(contact: Contact, reason: 'unavailable' | 'too-large'): Promise<void> {
+    if (!this.store.route(contact.id)?.enabled || !this.store.isRunning()) return;
+    const text = reason === 'too-large' ? 'A photo you sent is too large for me to forward. Please send a smaller one.' : 'I could not download a photo you sent. Please send it again.';
+    try { await this.channel.sendReply(contact.id, [{ type: 'markdown', text }]); }
+    catch (error) { this.log(`Could not tell ${contact.name} about the lost photo: ${message(error)}`); }
+  }
   async linkIdentity(alias: IdentityAlias): Promise<void> {
     await this.store.linkIdentity(alias);
     this.emit('change');

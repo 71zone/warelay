@@ -5,7 +5,7 @@ import { createPolicyStore } from '../src/adapters/storage/policy-file.js';
 import { Application } from '../src/core/application.js';
 import { Bridge } from '../src/core/bridge.js';
 import { buildState } from '../src/interfaces/http/view.js';
-import { NotSentError, ProviderUnavailableError, UsageLimitError, type AssistantAdapter, type AssistantReferencePolicy, type IncomingMessage, type ProviderRefs, type Turn } from '../src/core/contracts.js';
+import { ContactPageError, NotSentError, ProviderUnavailableError, UsageLimitError, type AssistantAdapter, type AssistantReferencePolicy, type IncomingMessage, type ProviderRefs, type Turn } from '../src/core/contracts.js';
 import { POLICY_FILE } from '../src/core/policy.js';
 import { NOT_READY_COOLDOWN_MS, DEFAULT_COOLDOWN_MS } from '../src/core/providers.js';
 import { createAssistantRouter } from '../src/core/router.js';
@@ -170,6 +170,23 @@ test('NotSent retries up to the configured limit then pauses the provider and se
     ], time);
     await assert.rejects(send(store, notSentAfterAccept, 'claude', 'two'), NotSentError);
     assert.equal(acceptedCalls.length, 2);
+  });
+});
+
+test('a chat that does not open warns only its own contact and does not pause the assistant for the others', async () => {
+  await fixture(async (store, time) => {
+    const calls: Call[] = [];
+    const assistant = routerOf(store, [provider('chatgpt', calls, async call => { if (call.text.includes('broken')) throw new ContactPageError('Saved conversation did not load.'); })], time);
+    const sent: string[] = [];
+    const bridge = new Bridge(store, assistant, fakeChannel({ sendText: async (_id, text) => { sent.push(text); } }), () => {}, providerNames, () => time.now);
+    bridge.arm();
+    bridge.receive(incoming('broken'));
+    bridge.receive(incoming('fine', bob));
+    await bridge.idle();
+    assert.match(sent[0]!, /could not open your chat on \*\*ChatGPT\*\*/);
+    assert.deepEqual(sent.slice(1), ['[CHATGPT]', 'Answer from chatgpt']);
+    assert.equal(store.limitedUntil('chatgpt'), null);
+    assert.equal(store.route(alice.id)?.enabled, true);
   });
 });
 

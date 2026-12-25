@@ -1,6 +1,6 @@
 import { setTimeout } from 'node:timers/promises';
 import { z } from 'zod';
-import { NotSentError, UsageLimitError, type AssistantAdapter, type AssistantReferencePolicy, type Attachment, type Logger, type Project, type ProviderId, type ReplyBlock } from '../../core/contracts.js';
+import { ContactPageError, NotSentError, UsageLimitError, type AssistantAdapter, type AssistantReferencePolicy, type Attachment, type Logger, type Project, type ProviderId, type ReplyBlock } from '../../core/contracts.js';
 import { lostContent } from '../../core/coverage.js';
 import { parseResetAt, visibleNoticeScript } from '../../core/usage-limit.js';
 import { parseLocalMcpEndpoint } from '../../infrastructure/loopback.js';
@@ -8,6 +8,7 @@ import type { MediaStore } from '../../infrastructure/media.js';
 import { isExpiredSession } from './mcp.js';
 import { resolveBlocks } from './assets.js';
 import { extraction } from './extraction.js';
+import { showsPrompt } from './prompt.js';
 import { createBrowserSession, type CatalogRun } from './session.js';
 
 /** The page a prompt is meant for: a saved conversation, a project's new-chat landing, or (both null) the provider's new-conversation page. */
@@ -59,7 +60,8 @@ export interface AssistantDriver {
   readProjects(run: CatalogRun, pageId: number, warn: Logger, signal: AbortSignal): Promise<Project[]>;
 }
 
-const inspection = z.object({ url: z.string(), userId: z.string().nullable(), assistantId: z.string().nullable(), text: z.string(), complete: z.boolean(), busy: z.boolean(), error: z.string().nullable(), limit: z.string().nullable(), media: z.boolean() });
+/** `prompt` is the text of the turn's user message as the page shows it, null when there is none. */
+const inspection = z.object({ url: z.string(), userId: z.string().nullable(), prompt: z.string().nullable(), assistantId: z.string().nullable(), text: z.string(), complete: z.boolean(), busy: z.boolean(), error: z.string().nullable(), limit: z.string().nullable(), media: z.boolean() });
 const composerState = z.object({ tiles: z.number(), uploading: z.number(), error: z.string().nullable() });
 const revealState = z.object({ found: z.boolean() });
 /** A submitted prompt is abandoned only after the provider shows no progress (not generating, text unchanged, or unreachable) for this long. */
@@ -69,6 +71,8 @@ const MAX_WAIT_MS = 60 * 60_000;
 /** The provider must finish uploading the attachments of one prompt within this long, or the prompt is not sent. */
 const UPLOAD_LIMIT_MS = 3 * 60_000;
 const UPLOAD_POLL_MS = 500;
+/** After a new chat's first prompt, the tab may show some other conversation this long (a page still changing) before the reply is given up. */
+const FOREIGN_PAGE_LIMIT_MS = 5000;
 
 /**
  * An assistant provider through BrowserOS Neo. A conversation or project reference is the provider's canonical URL, so refs map to the pages the tab visits
@@ -200,11 +204,15 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
           if (conversationUrl) await reveal(null);
           let before = await inspect();
           if (!navigated && !driver.isDestination(before.url, destination)) { await browser.navigate(target); before = await inspect(); }
-          if (!driver.isDestination(before.url, destination)) throw new Error(driver.misplaced?.(before.url) ?? failure);
+          if (!driver.isDestination(before.url, destination)) {
+            const misplaced = driver.misplaced?.(before.url);
+            if (misplaced) throw new Error(misplaced);
+            throw conversationUrl || projectUrl ? new ContactPageError(failure) : new Error(failure);
+          }
           await announceIdentity();
           // Nothing has been typed or clicked yet, so a provider that is already over its limit is a clean "not accepted" for the router to move past.
           if (before.limit) throw limited(before.limit);
-          if (before.busy) throw new Error('This conversation is already generating a response.');
+          if (before.busy) throw conversationUrl ? new ContactPageError('This conversation is already generating a response.') : new Error('This conversation is already generating a response.');
           if (before.error) throw new Error(`${name}: ${before.error}`);
           const pageId = browser.pageId;
           if (pageId === null) throw new Error(`${name} tab is not open.`);
@@ -213,7 +221,8 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
           attempting = true;
           const sent = await browser.run(driver.submitScript(pageId, pathPattern, input.text, input.attachments.length));
           submitted = true;
-          await remember(z.object({ url: z.string() }).parse(sent).url);
+          // The address of a new chat is only trusted once the page shows our prompt (see the loop below).
+          if (saved) await remember(z.object({ url: z.string() }).parse(sent).url);
           return before;
         };
         let before;
@@ -247,6 +256,7 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
         let lastSeen = '';
         let failures = 0;
         let pinned = false;
+        let foreignSince: number | null = null;
         while (Date.now() - startedAt < MAX_WAIT_MS) {
           let observed;
           try { observed = await inspect(submittedUserId); failures = 0; }
@@ -258,7 +268,22 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
             try { if ((isExpiredSession(error) || !browser.connected) && saved) await browser.reconnect(saved); } catch (reconnectError) { lastFailure = reconnectError; }
             continue;
           }
-          await remember(observed.url);
+          // A new chat has no saved address to check the tab against. If someone opened another conversation in the tab meanwhile, adopting it would send that
+          // conversation's answer to this contact, so the page must show the prompt that was just sent.
+          const ours = saved || !driver.isConversationPage(observed.url) ? true : showsPrompt(input.text, observed.prompt);
+          if (ours === false) {
+            foreignSince ??= Date.now();
+            if (Date.now() - foreignSince >= FOREIGN_PAGE_LIMIT_MS) {
+              browser.currentUrl = null;
+              // The prompt did leave, so this counts as accepted: it is not repeated and the contact is told.
+              await input.onSubmitted();
+              throw new Error(`${name}'s tab was moved to another conversation before the new one could be saved.`);
+            }
+            await setTimeout(1000);
+            continue;
+          }
+          foreignSince = null;
+          if (ours) await remember(observed.url);
           if (observed.error) throw new Error(`${name}: ${observed.error}`);
           if (!submittedUserId && observed.userId && observed.userId !== before.userId) submittedUserId = observed.userId;
           const present = submittedUserId !== null && observed.userId === submittedUserId;
