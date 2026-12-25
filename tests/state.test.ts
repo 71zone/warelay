@@ -143,8 +143,7 @@ test('the same raw delivery key for different contacts never collides, and finis
     assert.deepEqual(stored.deliveries, [{ key: 'a:b:c', contactId: 'a', status: 'done' }, { key: 'a:b:c', contactId: 'a:b', status: 'working' }]);
     const restored = await loadState(directory);
     assert.equal(restored.route('a')?.enabled, true);
-    assert.equal(restored.route('a:b')?.enabled, false);
-    assert.match(restored.route('a:b')?.error ?? '', /Interrupted/);
+    assert.deepEqual(restored.interruptedDeliveries(), [{ key: 'a:b:c', contactId: 'a:b' }]);
     assert.equal(await restored.claim('a:b:c', shortOwner.id), false);
     assert.equal(await restored.claim('a:b:c', longOwner.id), false);
   });

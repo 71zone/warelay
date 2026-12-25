@@ -91,6 +91,8 @@ export interface AssistantAdapter {
     /** Files to attach to the prompt (for example photos the contact sent). */
     attachments: Attachment[];
     onConversation: (ref: string) => Promise<void>;
+    /** Awaited right before the prompt may leave for the provider. Until it is called, a crash provably left nothing with the provider. */
+    onSubmitting: () => Promise<void>;
     onSubmitted: () => Promise<void>;
   }): Promise<{ conversationRef: string; text: string; blocks?: ReplyBlock[] }>;
 }
@@ -140,6 +142,8 @@ export interface Assistant {
     text: string;
     attachments: Attachment[];
     onConversation: (provider: ProviderId, ref: string) => Promise<void>;
+    /** See {@link AssistantAdapter.reply}. */
+    onSubmitting: () => Promise<void>;
     onSubmitted: (provider: ProviderId) => Promise<void>;
   }): Promise<{ provider: ProviderId; conversationRef: string; text: string; blocks?: ReplyBlock[] }>;
 }

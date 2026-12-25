@@ -84,15 +84,15 @@ test('nothing is sent to the contact when the failure is a deliberate pause or w
   });
 });
 
-test('restart quarantines interrupted delivery and prevents cross-contact conversation reuse', async () => {
+test('a delivery cut off without its message is never repeated, keeps the contact enabled, and conversations are not shared across contacts', async () => {
   await fixture(async (store, directory) => {
     await store.enable(alice); await store.enable(bob);
     await saveConversation(store, alice.id, 'chatgpt', 'https://chatgpt.com/c/unique');
     await assert.rejects(saveConversation(store, bob.id, 'chatgpt', 'https://chatgpt.com/c/unique'), /another contact/);
     await store.claim('interrupted', alice.id);
     const restored = await loadState(directory);
-    assert.equal(restored.route(alice.id)?.enabled, false);
-    assert.match(restored.route(alice.id)?.error || '', /Interrupted/);
+    assert.equal(restored.route(alice.id)?.enabled, true);
+    assert.deepEqual(restored.interruptedDeliveries(), [{ key: 'interrupted', contactId: alice.id }]);
     assert.equal(await restored.claim('interrupted', alice.id), false);
   });
 });

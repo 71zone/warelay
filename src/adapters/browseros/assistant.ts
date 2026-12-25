@@ -209,6 +209,7 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
           const pageId = browser.pageId;
           if (pageId === null) throw new Error(`${name} tab is not open.`);
           if (input.attachments.length > 0) await attach(input.attachments, pathPattern);
+          await input.onSubmitting();
           attempting = true;
           const sent = await browser.run(driver.submitScript(pageId, pathPattern, input.text, input.attachments.length));
           submitted = true;

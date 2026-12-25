@@ -19,7 +19,11 @@ export const OWNER_COUNTER_KEY = '';
 
 const ttlSchema = z.number().int().positive().refine(minutes => Number.isSafeInteger(minutes * 60_000), 'Conversation lifetime is out of range.');
 const timestampSchema = z.number().int().nonnegative();
-const deliveryStatus = z.enum(['working', 'done', 'failed']);
+/**
+ * `working`: claimed, the assistant provably has nothing yet. `submitting`: the assistant may have the message. `interrupted`: warelay died while it was
+ * `submitting`, and the contact still has to be told.
+ */
+const deliveryStatus = z.enum(['working', 'submitting', 'interrupted', 'done', 'failed']);
 const turnSchema = z.object({ role: z.enum(['user', 'assistant']), provider: z.string().min(1), text: z.string(), at: timestampSchema });
 
 /** One thread between a contact and the assistants. Exactly one of a contact's conversations is `active`, or none (the next message starts one). */

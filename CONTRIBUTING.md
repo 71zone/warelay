@@ -12,10 +12,13 @@ Requires Node.js 24 or newer.
 npm ci
 npm run check    # tsc --noEmit over src and tests
 npm test         # tsx --test tests/*.test.ts
+npm run test:models  # checks tests/models/*.tla.ts with TLA-ts
 npm run build    # compiles to dist/ (swapped in only if the build succeeds)
 ```
 
-`npm run build` is also the `prepare` script, so `npm install` builds. CI runs `check`, `test` and `build` on Node 24 and 26, and builds the Docker image without pushing it (`.github/workflows/ci.yml`). Run the same three commands before opening a change.
+`npm run build` is also the `prepare` script, so `npm install` builds. CI runs `check`, `test`, `test:models` and `build` on Node 24 and 26, and builds the Docker image without pushing it (`.github/workflows/ci.yml`). Run the same commands before opening a change.
+
+`tests/models/delivery.tla.ts` models how messages survive errors, quitting and crashes, and [TLA-ts](https://github.com/aidenybai/tla-ts) tries every order of events in it. It is a hand-written copy of the logic in `src/core/bridge.ts`, `application.ts` and `state.ts`: when you change that logic, change the model too.
 
 Tests live in `tests/`; read them for what is covered rather than relying on a list here. Setup and managed-browser tests use synthetic WhatsApp and ChatGPT adapters and a fake Docker runner that checks the managed browser's ownership and loopback-only rules; they never touch a real account, a real contact or your own containers. Full message delivery, a real Docker engine and the account sign-ins need live sessions and a human, and the automated suite does not verify them. Honest manual checks so far: a packed, freshly installed `warelay` launched from another folder in a real terminal chose the managed Docker browser (container ready, signed-out ChatGPT detected and blocking the next step), stopped cleanly with Ctrl-C leaving its checkpoint and resumed on the next launch with the same container; the full setup journey, including contact choice and the explicit-consent prompt, was also run in a terminal against synthetic adapters; the project picker is exercised by running the dashboard in a terminal. No real WhatsApp pairing, ChatGPT sign-in or message was part of those. When you exercise something by hand, say exactly what you ran and what you did not.
 

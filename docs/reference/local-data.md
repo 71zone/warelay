@@ -27,7 +27,7 @@ Message bodies and reply bodies are **not** kept, with two bounded exceptions in
 - Synced contact names, phone/LID identity mappings, recent direct chats and their activity metadata are saved to disk and are available before another history sync arrives.
 - Enabled/paused contact choices, each contact's project, lifetime and conversation URL per assistant, the time each conversation started, the assistant order and which assistants are limited until when are retained.
 - Previously active forwarding resumes automatically. A global pause also survives restart. Sessions paused after a delivery error stay paused until explicitly enabled again. First-run setup and `warelay setup` pause forwarding while they run, so after either one press R in the dashboard to start the enabled contacts.
-- Interrupted deliveries are quarantined on restart rather than replayed; see [Delivery](../concepts/delivery.md#errors-and-pausing).
+- Messages that were waiting are answered after the restart. A delivery cut off after the assistant may have received it is not repeated; the contact is told to ask again. See [Delivery](../concepts/delivery.md#self-healing-and-errors).
 - Quitting does not disable configured sessions and does not stop or delete a managed Docker browser or its profile. Opening the dashboard again restores the last running preference.
 
 The recent-chat list grows from WhatsApp's chat sync and live events. Older versions did not save the contact/chat directory, so unsaved historical entries cannot be recovered from local data alone. Configured forwarding sessions and their ChatGPT conversation URLs are stored separately and remain available.

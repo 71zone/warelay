@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { createAdmin, type AdminPolicyPort } from './admin.js';
 import { Bridge, type ProviderNames } from './bridge.js';
 import type { BridgeEvent } from './events.js';
-import { handleCommand, MenuStore } from './commands/index.js';
+import { handleCommand, MenuStore, quotedConversation } from './commands/index.js';
 import type { Assistant, AssistantSettings, Contact, IdentityAlias, IncomingMessage, MessagingAdapter, Project, ProviderId, RecentChat } from './contracts.js';
 import { ConversationService } from './conversations.js';
 import { DENY_ALL_POLICY } from './policy.js';
@@ -109,24 +109,29 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     while (this.contactTasks.size > 0) await Promise.allSettled([...this.contactTasks.values()]);
     await this.bridge.idle();
   }
+  /**
+   * Takes in one message. Anything that may go to an assistant is saved before it waits behind the contact's earlier messages, also while warelay is closing
+   * (WhatsApp considers it delivered and will not send it again) and while an error keeps the contact paused; it is then delivered once that is possible.
+   */
   receive(incoming: IncomingMessage): Promise<void> {
-    if (this.closed) return Promise.resolve();
     const canonical = this.store.canonicalId(incoming.contact.id);
     const owner = this.ownerId();
     const ownerChat = owner !== undefined && canonical === this.store.canonicalId(owner) && incoming.fromMe !== false;
-    if (!ownerChat && this.store.route(incoming.contact.id)?.enabled !== true) return Promise.resolve();
+    if (ownerChat ? this.closed : !this.store.accepts(canonical)) return Promise.resolve();
+    const command = (incoming.rawText ?? incoming.text).trim().startsWith('/');
+    const quoted = quotedConversation({ contact: canonical, ownerChat, quotedReplyId: incoming.quotedReplyId }, { policy: this.policy, conversations: this.conversations });
+    const saved = ownerChat || command ? undefined : this.bridge.accept(quoted === undefined ? incoming : { ...incoming, conversation: quoted });
     const previous = this.contactTasks.get(canonical) ?? Promise.resolve();
-    const task = previous
+    const task = Promise.all([previous, saved])
       .then(() => this.dispatch(incoming, canonical, ownerChat))
-      .catch(error => { this.log(`Command handling failed for ${incoming.contact.name}: ${message(error)}`); })
+      .catch(error => { this.bridge.hold(incoming); this.log(`Message handling failed for ${incoming.contact.name}: ${message(error)}`); })
       .finally(() => { if (this.contactTasks.get(canonical) === task) this.contactTasks.delete(canonical); });
     this.contactTasks.set(canonical, task);
     return task;
   }
   private async dispatch(incoming: IncomingMessage, canonical: ContactId, ownerChat: boolean): Promise<void> {
     await this.bridge.contactIdle(canonical);
-    if (this.closed) return;
-    if (!ownerChat && this.store.route(canonical)?.enabled !== true) return;
+    if (this.closed || (!ownerChat && this.store.route(canonical)?.enabled !== true)) { this.bridge.hold(incoming); return; }
     const info = { contactId: canonical, name: incoming.contact.name };
     const raw = (incoming.rawText ?? incoming.text).trim();
     this.emit('event', { t: Date.now(), ...info, type: 'message_in', messageId: incoming.id, chars: raw.length, attachments: incoming.attachments.length, owner: ownerChat });
@@ -145,6 +150,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
       models: this.models,
     }, this.menus);
     if (outcome.kind === 'reply') {
+      await this.bridge.discard(incoming);
       if (raw.startsWith('/') || ownerChat) this.emit('event', { t: Date.now(), ...info, type: 'command', command: raw.split(/\s+/)[0]!.slice(0, 40), ok: true });
       await this.channel.sendReply(incoming.contact.id, [{ type: 'markdown', text: outcome.text }]);
       this.emit('change');
@@ -327,7 +333,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
   /** Single-flight: concurrent callers wait for the same shutdown. */
   close(): Promise<void> {
     this.closing ??= (async () => {
-      this.closed = true; this.generation++; this.bridge.disarm();
+      this.closed = true; this.generation++; this.bridge.drain();
       clearTimeout(this.healTimer);
       for (const catalog of this.catalogs.values()) catalog.cancel(new Error('warelay is closing.'));
       await this.resumeAttempt?.catch(() => undefined);
@@ -336,6 +342,8 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
       await this.idle();
       this.services.stop?.();
       await Promise.allSettled([this.channel.stop(), this.assistant.stop()]);
+      // Stopping the channel hands over what it had already received; those messages must be on disk before the process ends.
+      await this.idle();
     })();
     return this.closing;
   }

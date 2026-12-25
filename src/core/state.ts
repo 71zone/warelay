@@ -55,6 +55,9 @@ function aliasMap(aliases: IdentityAlias[]): Map<string, string> {
   return map;
 }
 
+/** Messages of an enabled contact are taken in, and so are those of one an error paused: they wait until it is enabled again. A deliberate pause has no error. */
+const accepting = (route: Pick<RouteRecord, 'enabled' | 'error'>): boolean => route.enabled || route.error !== null;
+
 export class RoutingState {
   private writes: Promise<void> = Promise.resolve();
   private readonly aliases: Map<string, string>;
@@ -134,15 +137,19 @@ export class RoutingState {
       }
       if (active > 1) throw new Error(`Saved state has more than one active conversation for ${route.name}.`);
     }
+    // A delivery cut off by a crash. Before the send was announced the assistant provably has nothing, so its message (still pending) is simply delivered again.
+    // From that point on it may have been received: it is never repeated, and the contact is told instead (see Bridge.replay).
+    const sameOwner = (a: string, b: string): boolean => (canonical.get(a) ?? a) === (canonical.get(b) ?? b);
+    const holds = (delivery: Delivery) => (entry: PendingMessage): boolean => sameOwner(entry.contactId, delivery.contactId) && delivery.key.endsWith(`:${entry.messageId}`);
+    data.deliveries = data.deliveries.filter(delivery => delivery.status !== 'working' || !data.pending.some(holds(delivery)));
     for (const delivery of data.deliveries) {
-      if (delivery.status !== 'working') continue;
-      delivery.status = 'failed';
-      const owner = canonical.get(delivery.contactId) ?? delivery.contactId;
-      const route = data.routes.find(item => (canonical.get(item.contactId) ?? item.contactId) === owner);
-      if (route) { route.enabled = false; route.error = 'Interrupted delivery. Inspect both conversations before enabling again. The message will not be replayed.'; }
+      if (delivery.status !== 'working' && delivery.status !== 'submitting') continue;
+      delivery.status = 'interrupted';
+      const held = holds(delivery);
+      data.pending = data.pending.filter(entry => !held(entry));
     }
     const oldest = baseline - MAX_PENDING_AGE_MS;
-    data.pending = data.pending.filter(entry => entry.receivedAt >= oldest && data.routes.some(route => route.enabled && (canonical.get(route.contactId) ?? route.contactId) === (canonical.get(entry.contactId) ?? entry.contactId)));
+    data.pending = data.pending.filter(entry => entry.receivedAt >= oldest && data.routes.some(route => accepting(route) && sameOwner(route.contactId, entry.contactId)));
     const state = new RoutingState(data, persistence, references, now);
     await state.save();
     return state;
@@ -235,7 +242,7 @@ export class RoutingState {
     return this.data.deliveries.find(row => JSON.stringify([this.canonicalId(row.contactId), this.ownerKey(row.key, row.contactId)]) === identity);
   }
   private hasWorkingDelivery(contactId: string): boolean {
-    return this.data.deliveries.some(delivery => delivery.status === 'working' && this.canonicalId(delivery.contactId) === contactId);
+    return this.data.deliveries.some(delivery => (delivery.status === 'working' || delivery.status === 'submitting') && this.canonicalId(delivery.contactId) === contactId);
   }
   private pausedRoute(contact: Contact): RouteRecord {
     return {
@@ -543,7 +550,7 @@ export class RoutingState {
     }
     delete this.data.projectCounters[alias];
     const deliveries = new Map<string, Delivery>();
-    const priority = { working: 2, done: 1, failed: 0 };
+    const priority = { submitting: 4, working: 3, interrupted: 2, done: 1, failed: 0 };
     for (const delivery of this.data.deliveries) {
       const contactId = this.canonicalId(delivery.contactId);
       const key = this.ownerKey(delivery.key, delivery.contactId);
@@ -563,12 +570,18 @@ export class RoutingState {
     else this.data.routes.push({ ...this.pausedRoute(contact), enabled: true });
     await this.save();
   }
+  /** True when messages of this contact are taken in (see `accepting`). */
+  accepts(contactId: string): boolean {
+    const route = this.routeRecord(contactId);
+    return route !== undefined && accepting(route);
+  }
+  /** Pauses a contact. A deliberate pause drops its waiting messages; one caused by `error` keeps them for when it is enabled again. */
   async pause(contactId: string, error: string | null = null): Promise<void> {
     contactId = this.canonicalId(contactId);
     const route = this.data.routes.find(item => item.contactId === contactId);
     if (!route) throw new Error('Contact has no route.');
     route.enabled = false; route.error = error;
-    this.data.pending = this.data.pending.filter(entry => entry.contactId !== contactId);
+    if (error === null) this.data.pending = this.data.pending.filter(entry => entry.contactId !== contactId);
     await this.save();
   }
   /**
@@ -633,6 +646,24 @@ export class RoutingState {
     await this.save();
     return true;
   }
+  /** Records, before the assistant's Send is pressed, that it may receive the message from now on: after a crash it is not sent again. */
+  async markSubmitting(key: string, contactId: string): Promise<void> {
+    const delivery = this.findDelivery(key, contactId);
+    if (!delivery) throw new Error('Unknown delivery.');
+    if (delivery.status === 'submitting') return;
+    delivery.status = 'submitting';
+    await this.save();
+  }
+  /** Undoes a claim of a message that was not handed to the assistant; it stays pending. */
+  async release(key: string, contactId: string): Promise<void> {
+    const delivery = this.findDelivery(key, contactId);
+    this.data.deliveries = this.data.deliveries.filter(row => row !== delivery);
+    await this.save();
+  }
+  /** Deliveries a crash cut off after the assistant may have received them, whose contact has not been told yet. */
+  interruptedDeliveries(): { key: string; contactId: string }[] {
+    return this.data.deliveries.filter(delivery => delivery.status === 'interrupted').map(({ key, contactId }) => ({ key, contactId: this.canonicalId(contactId) }));
+  }
   async finish(key: string, contactId: string, status: 'done' | 'failed'): Promise<void> {
     const delivery = this.findDelivery(key, contactId);
     if (!delivery) throw new Error('Unknown delivery.');
@@ -645,26 +676,37 @@ export class RoutingState {
     this.data.pending = this.data.pending.filter(entry => this.ownerKey(`${entry.contactId}:${entry.messageId}`, entry.contactId) !== identity);
   }
   /**
-   * Pending messages that can still be answered, oldest first: younger than 24 hours and owned by an enabled contact. Entries whose delivery the journal
-   * records as done or failed are removed instead of listed; one still `working` stays, and the caller skips it while it is in progress.
+   * Pending messages that can be answered now, oldest first: younger than 24 hours and owned by an enabled contact. Those of a contact an error paused are kept
+   * but not listed. Entries whose delivery the journal records as finished are removed; one still in progress stays, and the caller skips it.
    */
   async pendingMessages(): Promise<PendingMessage[]> {
     const oldest = this.now() - MAX_PENDING_AGE_MS;
     const keep = (entry: PendingMessage): boolean => {
       const status = this.findDelivery(`${entry.contactId}:${entry.messageId}`, entry.contactId)?.status;
-      return entry.receivedAt >= oldest && this.data.routes.some(route => route.enabled && route.contactId === entry.contactId) && status !== 'done' && status !== 'failed';
+      return entry.receivedAt >= oldest && this.accepts(entry.contactId) && status !== 'done' && status !== 'failed' && status !== 'interrupted';
     };
     const kept = this.data.pending.filter(keep);
     if (kept.length !== this.data.pending.length) { this.data.pending = kept; await this.save(); }
-    return kept.map(entry => ({ ...entry, attachments: entry.attachments.map(attachment => ({ ...attachment })) })).sort((a, b) => a.receivedAt - b.receivedAt);
+    return kept.filter(entry => this.routeRecord(entry.contactId)?.enabled).map(entry => ({ ...entry, attachments: entry.attachments.map(attachment => ({ ...attachment })) })).sort((a, b) => a.receivedAt - b.receivedAt);
+  }
+  /** How many messages of this contact wait to be delivered. */
+  pendingCount(contactId: string): number {
+    const id = this.canonicalId(contactId);
+    return this.data.pending.filter(entry => entry.contactId === id).length;
   }
   /**
-   * Stores an accepted message of an enabled contact before anything else happens to it. The entry is added synchronously; the returned promise resolves once
-   * it is on disk. A message the journal or the queue already holds is not stored again. `conversation` is the id of the conversation it is addressed to.
+   * Stores an accepted message before anything else happens to it. The entry is added synchronously; the returned promise resolves once it is on disk. A message
+   * the journal or the queue already holds is not stored again, but a queued one takes the new `conversation`: the id of the conversation it is addressed to.
    */
   addPending(entry: Omit<PendingMessage, 'receivedAt' | 'conversation'> & { conversation?: string | null }): Promise<void> {
     const contactId = this.canonicalId(entry.contactId);
-    if (this.hasDelivery(contactId, entry.messageId) || this.data.pending.some(item => item.contactId === contactId && item.messageId === entry.messageId)) return Promise.resolve();
+    if (this.hasDelivery(contactId, entry.messageId)) return Promise.resolve();
+    const held = this.data.pending.find(item => item.contactId === contactId && item.messageId === entry.messageId);
+    if (held) {
+      if (!entry.conversation || held.conversation === entry.conversation) return Promise.resolve();
+      held.conversation = entry.conversation;
+      return this.save();
+    }
     this.data.pending.push({ ...entry, contactId, conversation: entry.conversation ?? null, receivedAt: this.now(), attachments: entry.attachments.map(attachment => ({ ...attachment })) });
     return this.save();
   }

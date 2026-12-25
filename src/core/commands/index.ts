@@ -18,13 +18,16 @@ function reply(text: string): CommandOutcome {
   return { kind: 'reply', text: formatReply(text, COMMANDS) };
 }
 
+/** The conversation that produced the warelay reply this message quotes, when the contact may address it. */
+export function quotedConversation(ctx: Pick<CommandContext, 'contact' | 'ownerChat' | 'quotedReplyId'>, services: Pick<CommandServices, 'policy' | 'conversations'>): number | undefined {
+  if (!ctx.quotedReplyId || !services.policy.can(ctx.contact, 'conversation.switch', ctx.ownerChat)) return undefined;
+  return services.conversations.fromReply(ctx.contact, ctx.quotedReplyId)?.n;
+}
+
 /** Plain text goes to the assistant; a quoted warelay reply routes it to the conversation that produced that reply. */
 function forward(ctx: CommandContext, services: CommandServices): CommandOutcome {
-  if (ctx.quotedReplyId && services.policy.can(ctx.contact, 'conversation.switch', ctx.ownerChat)) {
-    const view = services.conversations.fromReply(ctx.contact, ctx.quotedReplyId);
-    if (view) return { kind: 'forward', conversation: view.n };
-  }
-  return { kind: 'forward' };
+  const conversation = quotedConversation(ctx, services);
+  return conversation === undefined ? { kind: 'forward' } : { kind: 'forward', conversation };
 }
 
 /** Gate, honour `-h`, then run. The capability check happens here for every route in: typed, hinted or picked. */

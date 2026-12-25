@@ -49,7 +49,7 @@ export async function createApplication(config: LoadedConfig, options: { notBefo
       onQr: payload => application?.emit('qr', payload),
       notBeforeSeconds: options.notBeforeSeconds,
       forwarding: {
-        isEnabled: contactId => store.route(contactId)?.enabled === true,
+        isEnabled: contactId => store.accepts(contactId),
         isDelivered: (contactId, messageId) => store.hasDelivery(contactId, messageId),
         isOwnReply: (contactId, messageId) => store.conversationOfReply(contactId, messageId) !== undefined,
       },

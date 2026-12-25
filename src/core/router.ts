@@ -116,6 +116,7 @@ export function createAssistantRouter(options: RouterOptions): Assistant {
           const result = await adapter.reply({
             conversationRef: refs.conversationRef, projectRef: refs.projectRef, text, attachments: input.attachments,
             onConversation: ref => input.onConversation(adapter.id, ref),
+            onSubmitting: input.onSubmitting,
             onSubmitted: async () => { accepted = true; await input.onSubmitted(adapter.id); },
           });
           return { provider: adapter.id, ...result };

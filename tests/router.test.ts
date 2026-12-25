@@ -59,6 +59,7 @@ const send = (store: RoutingState, assistant: ReturnType<typeof routerOf>, chose
   history,
   text,
   attachments: [],
+  onSubmitting: async () => {},
   onSubmitted: async () => {},
   onConversation: (p, ref) => saveConversation(store, alice.id, p, ref),
 });

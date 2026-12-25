@@ -14,6 +14,8 @@ export interface ProviderNames { channelName: string }
 /** How long one message keeps being retried while its provider provably has not received it (ChatGPT not ready, WhatsApp offline). */
 const RETRY_WINDOW_MS = 30 * 60_000;
 const MAX_RETRY_DELAY_MS = 30_000;
+/** While warelay closes, a finished reply that WhatsApp cannot take yet is retried only this long, so quitting never hangs on a dead link. */
+const CLOSING_RETRY_WINDOW_MS = 30_000;
 /** A contact who waits this long for an answer gets a short "still working" note, then another every WAIT_NOTICE_EVERY_MS, at most WAIT_NOTICE_MAX in all. */
 const WAIT_NOTICE_FIRST_MS = 45_000;
 const WAIT_NOTICE_EVERY_MS = 60_000;
@@ -30,6 +32,7 @@ function failureNotice(assistantName: string, replied: boolean, detail: string):
     ? `${assistantName} replied, but I could not deliver it: ${reason}. Please ask again.`
     : `${assistantName} did not return a reply: ${reason}. Please ask again.`;
 }
+const INTERRUPTED_NOTICE = 'I was restarted while your last message was being answered, so the answer may be missing. If you did not get it, please ask again.';
 
 /** The "still working" notes, cycled so repeated waits do not read as a stuck bot. */
 function waitNotice(assistantName: string, index: number): string {
@@ -45,14 +48,19 @@ export class Bridge {
   private readonly contactQueues = new Map<string, Promise<void>>();
   private replaying: Promise<void> = Promise.resolve();
   private armed = false;
+  /** Set by drain(): nothing new starts, but the delivery in progress still finishes. */
+  private draining = false;
   private readonly pendingReceipts = new Set<Promise<void>>();
   /** Journal keys of the messages this process has accepted and not finished, so a replay never queues one of them a second time. */
   private readonly active = new Set<string>();
   constructor(private readonly store: RoutingState, private readonly assistant: Assistant, private readonly channel: MessagingAdapter, private readonly logger: Logger, private readonly names: ProviderNames, private readonly now: () => number = Date.now, private readonly events: EventSink = () => {}, private readonly notifyOwner: (text: string) => Promise<void> = async () => {}) {}
   private readonly alertedAt = new Map<string, number>();
-  arm(): void { this.armed = true; }
-  disarm(): void { this.armed = false; }
+  arm(): void { this.armed = true; this.draining = false; }
+  disarm(): void { this.armed = false; this.draining = false; }
+  /** For shutdown: starts no new delivery, but lets the one in progress send its reply. Messages not started stay pending for the next start. */
+  drain(): void { this.draining = this.armed || this.draining; this.armed = false; }
   isArmed(): boolean { return this.armed; }
+  private mayFinish(): boolean { return this.armed || this.draining; }
   async idle(): Promise<void> {
     await this.replaying;
     await this.queue;
@@ -64,25 +72,48 @@ export class Bridge {
     await (this.contactQueues.get(this.store.canonicalId(contactId)) ?? Promise.resolve());
   }
   /**
-   * Accepts a message of an enabled contact while forwarding is on (or wanted: a bridge that stopped on an error is re-armed by the watchdog). The message is
-   * written to the pending queue first and leaves it only when its delivery finishes, so a crash or restart before the reply cannot lose it (see replay).
+   * Saves a message the moment it arrives, before it waits its turn behind other messages, so a crash or restart cannot lose it. The caller then either hands it
+   * to receive(), or calls discard() (it was a command) or hold() (it cannot be delivered now). Undefined when messages of this contact are not taken in.
+   */
+  accept(message: IncomingMessage): Promise<void> | undefined {
+    const contactId = message.contact.id;
+    if (!this.store.accepts(contactId) || !(this.armed || this.store.isRunning())) return undefined;
+    if (!message.text.trim() && message.attachments.length === 0) return undefined;
+    this.active.add(this.keyOf(contactId, message.id));
+    return this.save(message, message.conversation === undefined ? null : this.store.conversationTarget(contactId, message.conversation));
+  }
+  /** Leaves an accepted message pending; the next replay delivers it. */
+  hold(message: IncomingMessage): void { this.active.delete(this.keyOf(message.contact.id, message.id)); }
+  /** Forgets an accepted message that needs no delivery. */
+  async discard(message: IncomingMessage): Promise<void> {
+    this.hold(message);
+    await this.store.removePending(message.contact.id, message.id);
+  }
+  private keyOf(contactId: string, messageId: string): string { return `${this.store.canonicalId(contactId)}:${messageId}`; }
+  private save(message: IncomingMessage, conversation: string | null): Promise<void> {
+    return this.store.addPending({ contactId: message.contact.id, messageId: message.id, text: message.text, attachments: message.attachments.map(attachment => ({ ...attachment })), conversation });
+  }
+  /**
+   * Delivers a message of an enabled contact while forwarding is on (or wanted: a bridge that stopped on an error is re-armed by the watchdog). The message is
+   * in the pending queue first and leaves it only when its delivery finishes, so a crash or restart before the reply cannot lose it (see replay).
    */
   receive(message: IncomingMessage): void {
-    if (!this.store.route(message.contact.id)?.enabled || !(this.armed || this.store.isRunning())) return;
+    if (!this.store.route(message.contact.id)?.enabled || !(this.armed || this.store.isRunning())) { this.hold(message); return; }
     if (!message.text.trim() && message.attachments.length === 0) return;
     const conversation = this.store.conversationTarget(message.contact.id, message.conversation);
-    const saved = this.store.addPending({ contactId: message.contact.id, messageId: message.id, text: message.text, attachments: message.attachments.map(attachment => ({ ...attachment })), conversation });
-    this.enqueue(message, conversation, saved);
+    this.enqueue(message, conversation, this.save(message, conversation));
   }
   /**
    * Delivers what is still pending: messages accepted earlier whose delivery never finished (restart, crash, forwarding stopped on an error). Call it once
    * forwarding is armed. Entries the journal records as finished, older than 24 hours or whose files are gone are dropped. Several pending messages of one contact
-   * for the same conversation become one prompt, oldest first. Read receipts are not repeated for them.
+   * for the same conversation become one prompt, oldest first. Read receipts are not repeated for them. Contacts whose delivery a crash cut off after the
+   * assistant may have received it are told first, because that message is not sent again.
    */
   replay(): void {
     this.replaying = this.replaying.then(() => this.replayPending()).catch(error => this.logger(`Could not replay unanswered messages: ${describe(error)}`));
   }
   private async replayPending(): Promise<void> {
+    for (const { key, contactId } of this.store.interruptedDeliveries()) this.schedule(contactId, () => this.reportInterrupted(key, contactId));
     const groups = new Map<string, PendingMessage[]>();
     for (const entry of await this.store.pendingMessages()) {
       if (this.active.has(`${entry.contactId}:${entry.messageId}`)) continue;
@@ -115,13 +146,17 @@ export class Bridge {
     if (groups.size === 0) this.logger('Checked for unanswered messages: none pending.');
   }
   private enqueue(message: IncomingMessage, conversation: string | null, saved: Promise<void>): void {
-    const contactKey = this.store.canonicalId(message.contact.id);
-    const key = `${contactKey}:${message.id}`;
+    const key = this.keyOf(message.contact.id, message.id);
     this.active.add(key);
-    const run = this.queue.then(async () => {
+    this.schedule(message.contact.id, async () => {
       try { await saved; await this.forward(message, conversation); }
       finally { this.active.delete(key); }
-    }).catch(error => {
+    });
+  }
+  /** Runs `task` after everything already queued; an error it does not handle itself stops forwarding. */
+  private schedule(contactId: string, task: () => Promise<void>): void {
+    const contactKey = this.store.canonicalId(contactId);
+    const run = this.queue.then(task).catch(error => {
       this.disarm();
       this.logger(`Bridge stopped forwarding: ${error instanceof Error ? error.message : String(error)}`);
       void this.alertOwner('stopped', `Warelay stopped forwarding: ${describe(error)} Messages are not being answered until it is restarted.`);
@@ -131,6 +166,21 @@ export class Bridge {
     this.queue = run;
     this.contactQueues.set(contactKey, run);
   }
+  /** Tells the contact, once, that an earlier message may have gone unanswered because warelay stopped in the middle of it. */
+  private async reportInterrupted(key: string, contactId: string): Promise<void> {
+    const route = this.store.route(contactId);
+    if (!this.armed || !route?.enabled || !this.store.interruptedDeliveries().some(item => item.key === key && item.contactId === contactId)) return;
+    this.logger(`A delivery for ${route.name} was interrupted after the assistant may have received it; it is not repeated and ${route.name} is told.`);
+    try {
+      await this.retryUnsent(route.name, () => this.names.channelName, () => this.channel.sendReply(contactId, [{ type: 'markdown', text: INTERRUPTED_NOTICE }]));
+    } catch (error) {
+      this.logger(`Could not tell ${route.name} about the interrupted message: ${describe(error)}`);
+      // Nothing was sent, so the notice stays due and goes out the next time forwarding starts.
+      if (error instanceof NotSentError) return;
+    }
+    await this.store.finish(key, contactId, 'failed');
+    await this.alertOwner(`interrupted:${contactId}`, `warelay stopped while answering ${route.name}. That message was not repeated; ${route.name} was asked to send it again if no answer arrived.`);
+  }
   /** `recorded` is the conversation the message was addressed to when it was accepted; null lets the delivery pick the contact's active one. */
   private async forward(message: IncomingMessage, recorded: string | null): Promise<void> {
     const { channelName } = this.names;
@@ -139,7 +189,8 @@ export class Bridge {
     const key = `${contactId}:${message.id}`;
     if (!await this.store.claim(key, contactId)) { await this.store.removePending(contactId, message.id); return; }
     const resolved = await this.store.resolveConversation(contactId, recorded);
-    if (!this.armed || !resolved?.route.enabled) { await this.store.finish(key, contactId, 'failed'); return; }
+    // Nothing has reached the assistant yet, so the message goes back to waiting instead of being lost.
+    if (!this.armed || !resolved?.route.enabled) { await this.store.release(key, contactId); return; }
     const { route, conversation } = resolved;
     const started = performance.now();
     let accepted = false;
@@ -157,6 +208,7 @@ export class Bridge {
         text: message.text,
         attachments: message.attachments,
         onConversation: (next, ref) => this.store.conversation(contactId, conversation.id, next, ref),
+        onSubmitting: () => this.store.markSubmitting(key, contactId),
         onSubmitted: async submittedBy => {
           accepted = true;
           await this.remember(contactId, conversation.id, { role: 'user', provider: submittedBy, text: message.text || '[attachment]' });
@@ -183,7 +235,7 @@ export class Bridge {
       const blocks = response.blocks ?? [{ type: 'markdown' as const, text: response.text }];
       if (!response.text.trim() && !blocks.some(block => block.type === 'attachment')) throw new Error(`${responder} returned an empty response.`);
       await this.remember(contactId, conversation.id, { role: 'assistant', provider: response.provider, text: response.text });
-      if (!this.armed || !this.store.route(contactId)?.enabled) throw new Error(`Forwarding paused before reply delivery. Response remains in ${responder}.`);
+      if (!this.mayFinish() || !this.store.route(contactId)?.enabled) throw new Error(`Forwarding paused before reply delivery. Response remains in ${responder}.`);
       const sendStarted = performance.now();
       this.logger(`Sending ${channelName} reply to ${route.name}.`);
       const sentIds: string[] = [];
@@ -215,8 +267,10 @@ export class Bridge {
         return;
       }
       await this.store.pause(contactId, detail);
-      this.logger(`Paused ${route.name}: ${detail} Inspect ${channelName} and ${assistantName} before enabling again. No automatic replay.`);
-      await this.alertOwner(`${provider}:paused:${contactId}`, `${route.name} is paused and its message got no answer: ${detail} Fix the cause, then send /enable ${contactId.split('@')[0]} here.`);
+      const held = this.store.pendingCount(contactId);
+      const waiting = held === 0 ? '' : ` ${held} more message${held === 1 ? '' : 's'} from ${route.name} will be answered after that.`;
+      this.logger(`Paused ${route.name}: ${detail} Inspect ${channelName} and ${assistantName} before enabling again. This message is not replayed.${waiting}`);
+      await this.alertOwner(`${provider}:paused:${contactId}`, `${route.name} is paused and its message got no answer: ${detail} Fix the cause, then send /enable ${contactId.split('@')[0]} here.${waiting}`);
     }
   }
   /** Keeps a turn for provider handoff. A log that cannot be written never fails a message. */
@@ -234,7 +288,7 @@ export class Bridge {
    * is only logged: the original failure is already recorded and later messages must still flow.
    */
   private async tellContact(contactId: string, name: string, text: string): Promise<void> {
-    if (!this.armed || !this.store.route(contactId)?.enabled) return;
+    if (!this.mayFinish() || !this.store.route(contactId)?.enabled) return;
     try { await this.channel.sendReply(contactId, [{ type: 'markdown', text }]); }
     catch (error) { this.logger(`Could not send a notice to ${name}: ${describe(error)}`); }
   }
@@ -271,7 +325,7 @@ export class Bridge {
     for (let attempt = 1; ; attempt++) {
       try { return await operation(); }
       catch (error) {
-        if (!(error instanceof NotSentError) || !this.armed || Date.now() - began >= RETRY_WINDOW_MS) throw error;
+        if (!(error instanceof NotSentError) || !this.mayFinish() || Date.now() - began >= (this.draining ? CLOSING_RETRY_WINDOW_MS : RETRY_WINDOW_MS)) throw error;
         if (attempt === 1 || attempt % 5 === 0) this.events({ t: Date.now(), contactId: '', name: contact, type: 'retry', provider: provider(), error: describe(error).slice(0, 300) });
         if (attempt === 1) void this.alertOwner(`${provider()}:notready`, `${provider()} is not ready for ${contact}: ${describe(error)} Retrying on its own for up to 30 minutes.`);
         if (attempt === 1 || attempt % 5 === 0) this.logger(`${provider()} is not ready (${describe(error)}); retrying the message for ${contact} on its own. Nothing was sent yet.`);
