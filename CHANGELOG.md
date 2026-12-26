@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.1](https://github.com/71zone/warelay/compare/warelay-v1.3.0...warelay-v1.3.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* deliver images ChatGPT generates ([6cd6c1d](https://github.com/71zone/warelay/commit/6cd6c1de00a7a541e90860cf2414676d3b1044c9))
+* find the message box and Send without site-specific selectors ([ccb7a18](https://github.com/71zone/warelay/commit/ccb7a18ee9cddaf89d0fb51407db0a5c6b186bea))
+* keep every message across quits, crashes and pauses ([aa24da0](https://github.com/71zone/warelay/commit/aa24da0b17d2951c52b4e680be9771af16f99ceb))
+* retry photos, isolate chat faults and never adopt a foreign chat ([0a5055e](https://github.com/71zone/warelay/commit/0a5055e990a25a55eb1f46fb5cb3a388f6ea408a))
+* type into the composer directly so long conversations keep working ([c8c7699](https://github.com/71zone/warelay/commit/c8c7699ba929de7414ef7ad1a927dceb3ec82c55))
+* work with the Playwright API of BrowserOS 0.0.116 ([b857b74](https://github.com/71zone/warelay/commit/b857b74901a83e60f103bd38440b5f56a40fa9c3))
+
 ## [1.3.0](https://github.com/71zone/warelay/compare/warelay-v1.2.0...warelay-v1.3.0) (2026-12-24)
 
 
