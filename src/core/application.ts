@@ -29,6 +29,9 @@ export interface ApplicationServices {
   stop?: () => void;
 }
 const NO_WORKSPACES: WorkspaceProvisioner = { supports: () => false, create: async () => ({ ok: false, reason: 'No assistant can create projects.' }) };
+/** The assistants' pages are checked shortly after launch, once delivery has settled, and then daily. */
+const FIRST_PAGE_CHECK_MS = 5 * 60_000;
+const PAGE_CHECK_EVERY_MS = 24 * 60 * 60_000;
 
 /** One enabled assistant, with the time it is usable again when a usage limit (or repeated failure) paused it. */
 export interface ProviderView { id: ProviderId; name: string; limitedUntil: number | null }
@@ -66,6 +69,10 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
   private closed = false;
   private generation = 0;
   private healTimer: NodeJS.Timeout | undefined;
+  private checkTimer: NodeJS.Timeout | undefined;
+  private readonly checkAbort = new AbortController();
+  /** What the last page check found wrong, by provider. */
+  private readonly pageProblems = new Map<ProviderId, string>();
   private channelStatus = 'disconnected';
   private assistantStatus = 'disconnected';
 
@@ -218,8 +225,34 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
     try { await this.resume(); this.watch(0); }
     catch (error) { this.log(`Repair attempt failed: ${message(error)} Trying again automatically.`); this.watch(failures + 1); }
   }
+  private schedulePageCheck(delay: number): void {
+    if (this.closed) return;
+    this.checkTimer = setTimeout(() => void this.checkPages().finally(() => this.schedulePageCheck(PAGE_CHECK_EVERY_MS)), delay);
+    this.checkTimer.unref();
+  }
+  /**
+   * Tries every enabled assistant's page without sending anything, so the owner hears that a site changed before a contact runs into it. Each problem is told once
+   * until it changes or goes away. A page that could not be tried (the browser is closed) is only logged: delivery already reports that.
+   */
+  async checkPages(): Promise<void> {
+    for (const provider of this.store.settings().providers) {
+      if (this.closed || !this.bridge.isArmed()) return;
+      if (this.store.limitedUntil(provider) !== null) continue;
+      const name = providerName(provider);
+      const latest = this.store.routes().flatMap(route => route.conversations).filter(conversation => conversation.refs[provider] !== undefined).sort((a, b) => b.startedAt - a.startedAt)[0];
+      try {
+        const problem = await this.assistant.check(provider, latest?.refs[provider] ?? null, this.checkAbort.signal);
+        const before = this.pageProblems.get(provider);
+        if (problem === null) { this.pageProblems.delete(provider); this.log(`Page check: ${name} works.`); continue; }
+        this.pageProblems.set(provider, problem);
+        this.log(`Page check: ${name}'s page changed: ${problem}.`);
+        if (problem !== before) await this.notifyOwner(`Warelay alert: ${name}'s page changed: ${problem}. Messages to ${name} may not be answered. Sign in there if it is signed out, or update warelay.`);
+      } catch (error) { if (!this.closed) this.log(`Page check: ${name} could not be tried (${message(error)}).`); }
+    }
+  }
   async restore(): Promise<void> {
     this.watch();
+    this.schedulePageCheck(FIRST_PAGE_CHECK_MS);
     if (this.store.isRunning() && this.store.routes().some(route => route.enabled)) {
       this.log(`Restoring saved forwarding sessions and their ${this.assistantName()} conversations.`);
       await this.resume();
@@ -341,7 +374,7 @@ export class Application extends EventEmitter<{ change: []; log: [message: strin
   close(): Promise<void> {
     this.closing ??= (async () => {
       this.closed = true; this.generation++; this.bridge.drain();
-      clearTimeout(this.healTimer);
+      clearTimeout(this.healTimer); clearTimeout(this.checkTimer); this.checkAbort.abort(new Error('warelay is closing.'));
       for (const catalog of this.catalogs.values()) catalog.cancel(new Error('warelay is closing.'));
       await this.resumeAttempt?.catch(() => undefined);
       await this.assistantAttempt?.catch(() => undefined);

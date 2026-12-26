@@ -1,5 +1,5 @@
 import { usageLimitSource } from '../../core/usage-limit.js';
-import { insideGuard, revealScript } from '../browseros/scripts.js';
+import { revealScript } from '../browseros/scripts.js';
 
 /**
  * Source of the pattern the page scripts use to recognise a Claude usage-limit notice: the shared English patterns, Claude's generic "limit reached" headlines
@@ -89,52 +89,6 @@ export const claudeInspectionScript = String.raw`(targetUserId) => {
  */
 export const revealLatestTurnScript = revealScript({ locate: locateTurn, vars: 'list, user', start: "list === document ? document.body : list", found: 'user' });
 
-/**
- * Page script that counts what the composer holds. Each attachment is a `[data-testid="file-thumbnail"]` tile in the composer's attachments row; a tile that is
- * still uploading carries `aria-busy="true"` (observed live while a 10 MB image uploaded: the marker disappears when the upload completes). Drafts persist
- * across page loads (restored tiles are marked `data-cds-attachment-restored`), so a stale file from an earlier attempt shows up here too.
- */
-export const composerAttachmentsScript = String.raw`() => {
-  const tiles = Array.from(document.querySelectorAll('[data-testid="file-thumbnail"]'));
-  const alert = Array.from(document.querySelectorAll('[role="alert"]')).map(node => (node.textContent || '').trim()).find(Boolean);
-  return {
-    tiles: tiles.length,
-    uploading: tiles.filter(tile => tile.matches('[aria-busy="true"]') || !!tile.querySelector('[aria-busy="true"],[role="progressbar"]')).length,
-    error: alert || null,
-  };
-}`;
+/** Claude's attachment tiles. A draft outlives a page load, so a file left by an earlier attempt shows up here too. */
+export const attachmentTiles = ['[data-testid="file-thumbnail"]'];
 
-/** Waits for the composer to hydrate once Claude's page loaded. */
-export const settleScript = (page: string): string => `try{await ${page}.waitForSelector('[data-testid="chat-input"]',{timeout:15000});}catch{}`;
-
-/** BrowserOS script expression over the interactive `snapshot`: true when the page offers the composer (Claude's is the page's only textbox; its name is localized). */
-export const composerReady = `snapshot.refs.some(ref=>ref.role==='textbox')`;
-
-/** BrowserOS script prelude defining `inside(url)`: true while `url` is a Claude page whose pathname matches `pathPattern` (a pathname regex source from destinationPathPattern). */
-const guard = (pathPattern: string): string => insideGuard('claude.ai', pathPattern, 'i');
-
-/**
- * BrowserOS script prelude defining `refOf(snapshot, testid, role)`: the snapshot ref of the `role` element carrying `data-testid`. Claude localizes every
- * accessible name, so the element is found by its test id in the page and matched to the snapshot by that element's aria-label.
- */
-const refPrelude = `const refOf=async(snapshot,testid,role)=>{const label=(await page.evaluateInPage((id)=>{const el=document.querySelector('[data-testid="'+id+'"]');return el?el.getAttribute('aria-label'):null;},testid)).value;return label?snapshot.refs.find(ref=>ref.role===role&&ref.name===label):undefined;};`;
-
-/**
- * BrowserOS script that adds local files to the composer by setting them on Claude's hidden file input (`input[data-testid="file-upload"]`) through the
- * DevTools protocol, which is what a file picker would do and needs neither a menu nor the native dialog. It re-checks that the tab is still inside
- * `pathPattern` first, and returns once the input has the files; the upload itself continues in the page, so callers poll composerAttachmentsScript until it settles.
- */
-export function uploadScript(pageId: number, pathPattern: string, files: string[]): string {
-  return `${guard(pathPattern)}const page=browser.page(${pageId}); const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Claude left the expected destination; nothing attached.'); const doc=await page.cdp('DOM.getDocument',JSON.stringify({depth:0})); const input=await page.cdp('DOM.querySelector',JSON.stringify({nodeId:doc.root.nodeId,selector:'input[data-testid="file-upload"]'})); if(!input.nodeId) throw new Error('Claude attachment input unavailable.'); await page.cdp('DOM.setFileInputFiles',JSON.stringify({nodeId:input.nodeId,files:${JSON.stringify(files)}})); return true;`;
-}
-
-/**
- * BrowserOS script that fills the composer and presses Send, re-checking before each step that the tab is still inside `pathPattern` so a prompt is never
- * submitted to a page the caller did not choose. With `attachments` > 0 it also requires exactly that many finished uploads in the composer, so a reloaded tab
- * can never send the caption without its files. An empty `text` is not typed (attachments only). A disabled Send button is never clicked.
- */
-export function submitScript(pageId: number, pathPattern: string, text: string, attachments: number): string {
-  const fill = text ? `await page.fill(editor.ref,${JSON.stringify(text)}); ` : '';
-  const staged = attachments > 0 ? `const held=(await page.evaluateInPage(${composerAttachmentsScript})).value; if(held.tiles!==${attachments}||held.uploading>0) throw new Error('Attachments are not ready in the composer; no prompt submitted.'); ` : '';
-  return `${guard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Claude left the expected destination; no prompt submitted.'); const editor=await refOf(snap,'chat-input','textbox'); if(!editor) throw new Error('Claude composer unavailable; check login.'); ${fill}const filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('Claude left the expected destination; no prompt submitted.'); ${staged}const send=await refOf(filled,'chat-input-send','button'); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); if((await page.evaluateInPage(()=>!!document.querySelector('[data-testid="chat-input-send"]')?.disabled)).value) throw new Error('Send button disabled; no prompt submitted.'); await page.click(send.ref); return {url:(await page.snapshot({mode:'interactive'})).url};`;
-}

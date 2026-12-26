@@ -1,7 +1,7 @@
 import type { AssistantAdapter, Logger } from '../../core/contracts.js';
 import type { MediaStore } from '../../infrastructure/media.js';
 import { createBrowserAssistant, type AssistantDriver } from '../browseros/assistant.js';
-import { claudeInspectionScript, composerAttachmentsScript, composerReady, revealLatestTurnScript, settleScript, submitScript, uploadScript } from './dom.js';
+import { attachmentTiles, claudeInspectionScript, revealLatestTurnScript } from './dom.js';
 import { claudeExtractionScript } from './extract.js';
 import { readProjectCatalog } from './projects.js';
 import { claudeReferences, destinationPathPattern, isConversationPage, isDestination } from './references.js';
@@ -11,17 +11,15 @@ const driver: AssistantDriver = {
   name: 'Claude',
   home: () => 'https://claude.ai/new',
   references: claudeReferences,
-  composerReady,
-  settle: settleScript,
+  host: 'claude.ai',
   destinationPathPattern,
+  pathFlags: 'i',
   isDestination,
   isConversationPage,
   inspectionScript: claudeInspectionScript,
   revealScript: revealLatestTurnScript,
   extractionScript: claudeExtractionScript,
-  composerAttachmentsScript,
-  uploadScript,
-  submitScript,
+  attachmentTiles,
   readProjects: readProjectCatalog,
 };
 

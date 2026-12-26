@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import type { Attachment, Logger, Project } from '../../core/contracts.js';
 import { SingleFlight } from '../../core/single-flight.js';
+import { awaitComposer } from './composer.js';
 import { isExpiredSession, listPagesPrelude, openMcp, reclaimTabGroup, runScript, type McpConnection } from './mcp.js';
 
 /** Upper bound for closing the catalog's scratch tab after the read ended or was cancelled. */
 const SCRATCH_CLEANUP_MS = 5000;
 
-const pageResult = z.object({ pageId: z.number(), ready: z.boolean(), groupId: z.string() });
+const pageResult = z.object({ pageId: z.number(), missing: z.string().nullable(), groupId: z.string() });
 
 /** Runs one BrowserOS script in the catalog's scratch session; `signal` cancels that one request. */
 export type CatalogRun = (code: string, signal?: AbortSignal) => Promise<unknown>;
@@ -18,10 +19,6 @@ export interface BrowserSessionOptions {
   name: string;
   /** The provider's new-conversation page: where the delivery tab starts and what the catalog's scratch tab opens. Read on every use, so it may depend on settings that change at runtime. */
   home: () => string;
-  /** JavaScript expression over the interactive `snapshot` that is true once the page offers the message composer. */
-  composerReady: string;
-  /** BrowserOS script fragment that waits for `url` to hydrate after `page` was opened or navigated to it; nothing for pages that need no wait. */
-  settle: (page: string, url: string) => string;
 }
 
 /**
@@ -58,18 +55,18 @@ export interface BrowserSession {
    * `signal` cancels every request and wait; cleanup runs on a fresh bounded signal so a hung browser cannot hold the caller.
    */
   readCatalog(read: (run: CatalogRun, pageId: number, signal: AbortSignal) => Promise<Project[]>, signal?: AbortSignal): Promise<Project[]>;
+  /** Runs `read` in a temporary tab on the provider's home page, with its own MCP client like {@link readCatalog}, and closes the tab afterwards. */
+  inScratchTab<T>(read: (run: CatalogRun, pageId: number, signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T>;
 }
 
 export function createBrowserSession(options: BrowserSessionOptions): BrowserSession {
-  const { endpoint, logger, name, home, composerReady, settle } = options;
+  const { endpoint, logger, name, home } = options;
   let connection: McpConnection | null = null;
   let pageId: number | null = null;
   let groupId: string | null = null;
   let session: string | undefined;
   let currentUrl: string | null = null;
   const catalog = new SingleFlight<Project[]>();
-  /** BrowserOS script fragment that waits up to about 6 seconds for `page` to show the composer and leaves the last read in `snapshot`: a loaded page may still be hydrating. */
-  const awaitComposer = `let snapshot=await page.snapshot({mode:'interactive'});for(let tries=0;tries<12&&!(${composerReady});tries++){await page.evaluateInPage(()=>new Promise(done=>setTimeout(done,500)));snapshot=await page.snapshot({mode:'interactive'});}`;
 
   async function run(code: string, maxChars?: number, files?: readonly Attachment[]): Promise<unknown> {
     if (!connection) throw new Error('BrowserOS is not connected.');
@@ -100,10 +97,10 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
     } catch (error) { await opened.client.close().catch(() => undefined); connection = null; throw error; }
   }
   async function openPage(url: string): Promise<void> {
-    const value = await run(`${listPagesPrelude}const page=${pageId === null ? `await browser.open(${JSON.stringify(url)})` : `browser.page(${pageId})`};${pageId !== null && currentUrl !== url ? `await page.goto(${JSON.stringify(url)});` : ''}${settle('page', url)}${awaitComposer}const own=(await listPages()).find(item=>item.pageId===page.id);return {pageId:page.id,groupId:own?.groupId,ready:${composerReady}};`);
+    const value = await run(`${listPagesPrelude}const page=${pageId === null ? `await browser.open(${JSON.stringify(url)})` : `browser.page(${pageId})`};${pageId !== null && currentUrl !== url ? `await page.goto(${JSON.stringify(url)});` : ''}${awaitComposer}const own=(await listPages()).find(item=>item.pageId===page.id);return {pageId:page.id,groupId:own?.groupId,missing:composer.missing};`);
     const parsed = pageResult.parse(value);
     pageId = parsed.pageId; groupId = parsed.groupId; currentUrl = url;
-    if (!parsed.ready) throw new Error(`${name} composer not found. Sign in or complete verification in BrowserOS, then check Browser again.`);
+    if (parsed.missing !== null) throw new Error(`${name} composer not found: ${parsed.missing}. Sign in or complete verification in BrowserOS, then check Browser again.`);
   }
   async function reconnect(url: string): Promise<void> {
     logger(`BrowserOS session expired. Reconnecting and reusing the app-owned ${name} tab.`);
@@ -115,10 +112,10 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
     await connection.client.ping({ timeout: 10000 });
   }
 
-  // `signal` is the catalog's own controller signal. It cancels every request and wait; the cleanup below never uses it (it is already aborted), and instead
+  // `signal` is the caller's own controller signal. It cancels every request and wait; the cleanup below never uses it (it is already aborted), and instead
   // runs on a fresh bounded signal so a hung browser cannot hold the caller. Closing the independent client in finally also aborts any HTTP exchange the
   // SDK abandoned when a request was cancelled, so no provider work outlives this function.
-  async function readCatalog(read: (run: CatalogRun, pageId: number, signal: AbortSignal) => Promise<Project[]>, signal: AbortSignal): Promise<Project[]> {
+  async function inScratchTab<T>(read: (run: CatalogRun, pageId: number, signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
     const connection = await openMcp(endpoint, signal);
     let handle: string | undefined;
     const call: CatalogRun = async (code, callSignal) => {
@@ -134,7 +131,7 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
       throw signal.aborted ? signal.reason : error;
     } finally {
       try { if (scratch !== null) await call(`await browser.page(${scratch}).close();return true;`, AbortSignal.timeout(SCRATCH_CLEANUP_MS)); }
-      catch (error) { logger(`Could not close the temporary ${name} tab used for the project list: ${error instanceof Error ? error.message : String(error)}`); }
+      catch (error) { logger(`Could not close a temporary ${name} tab: ${error instanceof Error ? error.message : String(error)}`); }
       await connection.client.close().catch(() => undefined);
     }
   }
@@ -156,8 +153,8 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
           if (busy()) { logger(`BrowserOS is reachable. ${name} is processing the current message.`); return; }
           if (pageId === null) await openPage(home());
           else {
-            const ready = await run(`const page=browser.page(${pageId});${awaitComposer}return ${composerReady};`);
-            if (ready !== true) throw new Error(`${name} composer unavailable. Check sign-in in BrowserOS.`);
+            const missing = await run(`const page=browser.page(${pageId});${awaitComposer}return composer.missing;`);
+            if (missing !== null) throw new Error(`${name} composer unavailable: ${String(missing)}. Check sign-in in BrowserOS.`);
           }
           logger(`Connected to BrowserOS Neo; ${name} composer is available.`);
           return;
@@ -170,7 +167,7 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
     },
     openPage,
     async navigate(url): Promise<void> {
-      await run(`const page=browser.page(${pageId}); await page.goto(${JSON.stringify(url)});${settle('page', url)}${awaitComposer}return true;`);
+      await run(`const page=browser.page(${pageId}); await page.goto(${JSON.stringify(url)});${awaitComposer}return true;`);
       currentUrl = url;
     },
     reconnect,
@@ -185,6 +182,7 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
         if (pageId !== null) await run(`await browser.page(${pageId}).close(); return true;`);
       } finally { await disconnect(); pageId = null; groupId = null; currentUrl = null; }
     },
-    readCatalog(read, signal) { return catalog.join(catalogSignal => readCatalog(read, catalogSignal), signal); },
+    readCatalog(read, signal) { return catalog.join(catalogSignal => inScratchTab(read, catalogSignal), signal); },
+    inScratchTab,
   };
 }

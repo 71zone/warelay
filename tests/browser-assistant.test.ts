@@ -11,7 +11,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { createBrowserAssistant, type AssistantDriver } from '../src/adapters/browseros/assistant.js';
 import { showsPrompt } from '../src/adapters/browseros/prompt.js';
 import { destinationPathPattern, isConversationPage, isDestination, chatgptReferences } from '../src/adapters/chatgpt/references.js';
-import { ContactPageError } from '../src/core/contracts.js';
+import { ContactPageError, NotSentError } from '../src/core/contracts.js';
 import { createMediaStore } from '../src/infrastructure/media.js';
 
 const HOME = 'https://chatgpt.com/';
@@ -24,19 +24,18 @@ const landing: Page = { url: HOME, userId: null, prompt: null, text: '' };
 
 /** A driver whose page scripts are plain markers, so the fake BrowserOS below can answer each one. */
 const driver: AssistantDriver = {
-  id: 'chatgpt', name: 'ChatGPT', home: () => HOME, references: chatgptReferences, composerReady: 'READY', settle: () => '',
+  id: 'chatgpt', name: 'ChatGPT', home: () => HOME, host: 'chatgpt.com', references: chatgptReferences,
   destinationPathPattern, isDestination, isConversationPage,
-  inspectionScript: 'INSPECT', revealScript: 'REVEAL', extractionScript: 'EXTRACT', composerAttachmentsScript: 'TILES',
-  uploadScript: () => 'UPLOAD', submitScript: () => 'SUBMIT', readProjects: async () => [],
+  inspectionScript: 'INSPECT', revealScript: 'REVEAL', extractionScript: 'EXTRACT', attachmentTiles: [], readProjects: async () => [],
 };
 
-/** Runs `check` against an adapter whose tab shows `page()`; `submit` is called when the prompt is sent. */
-async function withBrowser(tab: { page: () => Page; submit: () => void }, check: (adapter: ReturnType<typeof createBrowserAssistant>) => Promise<void>): Promise<void> {
+/** Runs `check` against an adapter whose tab shows `page()`; `submit` is called when the prompt is sent, unless the page refuses it with the reason `refuse`. */
+async function withBrowser(tab: { page: () => Page; submit: () => void; refuse?: string }, check: (adapter: ReturnType<typeof createBrowserAssistant>) => Promise<void>): Promise<void> {
   const answer = (code: string): unknown => {
     if (code.includes('INSPECT')) { const page = tab.page(); return { assistantId: page.text ? 'answer' : null, complete: page.text !== '', busy: false, error: null, limit: null, media: false, ...page }; }
-    if (code === 'SUBMIT') { tab.submit(); return { url: tab.page().url }; }
+    if (code.includes('pressed.state')) return tab.refuse ? { sent: false, reason: tab.refuse } : (tab.submit(), { sent: true, url: tab.page().url });
     if (code.includes('REVEAL')) return { found: true };
-    if (code.includes('READY')) return { pageId: 1, ready: true, groupId: 'g' };
+    if (code.includes('browser.open')) return { pageId: 1, missing: null, groupId: 'g' };
     if (code.includes('EXTRACT')) return null;
     if (code.includes('evaluateInPage')) return { limit: null, seen: null };
     return code.includes('listPages') ? [] : true;
@@ -58,6 +57,12 @@ const prompt = 'What is the capital of France?';
 const request = (saved: string[], extra: { conversationRef?: string } = {}) => ({
   conversationRef: null, projectRef: null, text: prompt, attachments: [], ...extra,
   onConversation: async (ref: string) => { saved.push(ref); }, onSubmitting: async () => {}, onSubmitted: async () => {},
+});
+
+test('a page without a certain Send button leaves the message unsent, so it is safe to try again', async () => {
+  await withBrowser({ page: () => landing, submit: () => assert.fail('must not send'), refuse: 'its Send button was not found' }, async adapter => {
+    await assert.rejects(adapter.reply(request([])), (error: unknown) => error instanceof NotSentError && /Send button was not found/.test(error.message));
+  });
 });
 
 test('a new chat takes the address of the page that shows the sent prompt', async () => {

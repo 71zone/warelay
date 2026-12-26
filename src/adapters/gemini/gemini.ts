@@ -2,7 +2,7 @@ import type { AssistantAdapter, Logger, ProviderOptions } from '../../core/contr
 import { providerOption } from '../../core/providers.js';
 import type { MediaStore } from '../../infrastructure/media.js';
 import { createBrowserAssistant, type AssistantDriver } from '../browseros/assistant.js';
-import { composerAttachmentsScript, composerReady, geminiInspectionScript, identityScript, revealLatestTurnScript, settleScript, submitScript, uploadScript } from './dom.js';
+import { attachmentTiles, geminiInspectionScript, identityScript, revealLatestTurnScript } from './dom.js';
 import { geminiExtractionScript } from './extract.js';
 import { accountOf, destinationPathPattern, geminiReferences, isConversationPage, isDestination, misplacedReason, newChatUrl } from './references.js';
 
@@ -22,17 +22,14 @@ export function createGemini(options: { endpoint: string; logger: Logger; media:
     name: 'Gemini',
     home: () => newChatUrl(account()),
     references: geminiReferences,
-    composerReady,
-    settle: settleScript,
+    host: 'gemini.google.com',
     destinationPathPattern: destination => destinationPathPattern(destination, account()),
     isDestination: (url, destination) => isDestination(url, destination, account()),
     isConversationPage,
     inspectionScript: geminiInspectionScript,
     revealScript: revealLatestTurnScript,
     extractionScript: geminiExtractionScript,
-    composerAttachmentsScript,
-    uploadScript,
-    submitScript,
+    attachmentTiles,
     misplaced: url => misplacedReason(url, account()),
     identityScript,
     readProjects: async () => [],

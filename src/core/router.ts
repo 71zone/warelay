@@ -93,6 +93,7 @@ export function createAssistantRouter(options: RouterOptions): Assistant {
       if (failed) throw failed.reason;
     },
     listProjects: (provider, signal) => adapterOf(provider).listProjects(signal),
+    check: (provider, conversationRef, signal) => adapterOf(provider).check(conversationRef, signal),
     async reply(input) {
       if (!port.settings().providers.includes(input.provider)) throw new Error(`Assistant "${input.provider}" is not enabled.`);
       const adapter = adapterOf(input.provider);

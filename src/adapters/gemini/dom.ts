@@ -1,30 +1,36 @@
 import { usageLimitSource } from '../../core/usage-limit.js';
-import { insideGuard, revealScript } from '../browseros/scripts.js';
+import { revealScript } from '../browseros/scripts.js';
 
 /**
  * Page-script prelude shared by the inspection, extraction and reveal scripts: finds the newest turn, or the turn of `targetUserId`, and binds `turns`, `turn`
- * (its `.conversation-container`), `userId`, `response` (its `model-response`, null while the reply is still pending), `markdown` (the reply's
- * `message-content .markdown`) and `readableText(node)`.
- * DOM facts (observed live on gemini.google.com):
- * - Each exchange is a `.conversation-container` holding `user-query` and `model-response`. The container's `id` (a 16-character hex id) and the `model-response`
- *   only exist once the reply starts streaming; while the model is still thinking (a minute or more) the container is anonymous and holds `pending-request` /
- *   `pending-response`. A turn is therefore identified by its prompt's ordinal, the `user-query-content-<n>` id on the prompt, which exists from the first moment.
+ * (one exchange), `userId`, `asked` (its prompt), `response` (its reply, null while there is none), `markdown` (the reply's content) and `readableText(node)`.
+ * Gemini serves two pages (both observed live), and the newer one is tried first:
+ * - Newer: an exchange is the parent of `section[data-test-id="user-query"]` and `section[data-test-id="model-response"]`. Its 16-character hex id is on the reply's
+ *   content, `[data-model-response-turn-id="r_<id>"]`, and often, but not always, already on the exchange while the model is still thinking. The thinking card and
+ *   the action bar are outside the content. Class names are generated.
+ * - Older: an exchange is a `.conversation-container` holding `user-query` and `model-response`. Its `id` and the reply only exist once the reply starts streaming, so
+ *   a turn is identified by its prompt's ordinal, the `user-query-content-<n>` id, which exists from the first moment. The content is `message-content .markdown`.
  * - Gemini renders only the newest turns of a long chat and loads older ones when scrolled up.
- * - The reply's screen-reader label ("Gemini said") is outside `message-content`; icon buttons carry ligature text (`more_horiz`), so plain text is rebuilt from the
- *   DOM instead of read from innerText.
+ * - Icon buttons carry ligature text (`more_horiz`), so plain text is rebuilt from the DOM instead of read from innerText.
  */
 export const locateTurn = String.raw`
-  const turns = Array.from(document.querySelectorAll('.conversation-container'));
+  const asks = Array.from(document.querySelectorAll('[data-test-id="user-query"]'));
+  const turns = asks.length ? asks.map(node => node.parentElement) : Array.from(document.querySelectorAll('.conversation-container'));
   const ordinalOf = (node) => {
+    if (asks.length) {
+      const named = node.querySelector('[data-model-response-turn-id]');
+      return named ? named.getAttribute('data-model-response-turn-id').replace(/^r_/, '') : /^[0-9a-f]{16}$/.test(node.id) ? node.id : null;
+    }
     const prompt = node.querySelector('[id^="user-query-content-"]');
     const match = prompt ? /^user-query-content-(\d+)$/.exec(prompt.id) : null;
     return match ? 'q' + match[1] : null;
   };
   const turn = (targetUserId ? turns.find(node => ordinalOf(node) === targetUserId) : turns.at(-1)) || null;
   const userId = turn ? ordinalOf(turn) : null;
-  const response = turn ? turn.querySelector('model-response') : null;
-  const markdown = response ? response.querySelector('message-content .markdown') : null;
-  const SKIP_TEXT = 'style,script,svg,button,mat-icon,gem-icon,gem-icon-button,[hide-from-message-actions],.code-block-decoration,[aria-hidden="true"],[hidden]';
+  const asked = turn ? turn.querySelector('[data-testid="user-prompt-content"]') || turn.querySelector('[data-test-id="user-query"],user-query') : null;
+  const response = turn ? turn.querySelector('[data-test-id="model-response"],model-response') : null;
+  const markdown = response ? response.querySelector('[data-model-response-turn-id],message-content .markdown') : null;
+  const SKIP_TEXT = 'style,script,svg,button,mat-icon,gem-icon,gem-icon-button,[hide-from-message-actions],[data-hide-from-message-actions],.code-block-decoration,[data-suppress-highlight-to-ask],[data-testid="chat-thought-card"],[role="toolbar"],[aria-hidden="true"],[hidden]';
   const BLOCK_TEXT = /^(p|div|li|ul|ol|h[1-6]|blockquote|pre|table|thead|tbody|tr|hr|br|response-element|table-block|code-block)$/;
   const textOf = (node) => {
     if (node.nodeType === 3) return node.textContent.replace(/\s+/g, ' ');
@@ -41,8 +47,8 @@ export const locateTurn = String.raw`
 /**
  * Page script (BrowserOS evaluateInPage) that reads the newest turn, or the turn of `targetUserId`, from Gemini's conversation DOM. It runs every second while a
  * reply generates, so it stays light.
- * - Generation is on while the composer's send button is in its stop state (`input-area-v2 .send-button.stop`) or the reply's `.markdown` is `aria-busy="true"`.
- *   A finished reply has `message-actions` (thumbs, copy, redo) under it.
+ * - Newer page: the reply's `data-turn-status` is `streaming` until it is `settled`. Older page: generation is on while the send button is in its stop state
+ *   (`input-area-v2 .send-button.stop`) or the reply's `.markdown` is `aria-busy="true"`, and a finished reply has `message-actions` under it.
  * - `limit` is the text of a usage-limit notice (see usageLimitSource) from alerts, status regions, snackbars, banners, the composer's own area (without its editor
  *   and buttons, so a typed draft never counts) and the disclaimers of the turn being waited on, plus a SHORT reply of that turn. Notices inside the conversation
  *   only count for the turn being waited on, because an older turn's notice can outlive the limit it reported. A limit notice is not an `error`, and a turn
@@ -51,20 +57,21 @@ export const locateTurn = String.raw`
 export const geminiInspectionScript = String.raw`(targetUserId) => {
   ${locateTurn}
   const text = markdown ? readableText(markdown) : '';
+  const status = response ? response.getAttribute('data-turn-status') : null;
   const stopping = !!document.querySelector('input-area-v2 .send-button.stop');
-  const busy = stopping || (!!markdown && markdown.getAttribute('aria-busy') === 'true');
-  const finished = !!markdown && !busy && !!response.querySelector('message-actions');
-  const media = !!response && !!response.querySelector('model-response-content img');
+  const busy = stopping || status === 'streaming' || (!!markdown && markdown.getAttribute('aria-busy') === 'true');
+  const finished = !!markdown && !busy && (status !== null || !!response.querySelector('message-actions,[role="toolbar"]'));
+  const media = !!markdown && !!(markdown.closest('model-response-content') || markdown).querySelector('img');
   const limitPattern = new RegExp(${JSON.stringify(usageLimitSource)}, 'i');
   const clean = (value) => (value || '').replace(/\s+/g, ' ').trim();
   const noticeOf = (value) => { const v = clean(value); return v && v.length <= 400 && limitPattern.test(v) ? v : null; };
   const relevant = (node) => {
     if (node.closest('rich-textarea,[role="textbox"]')) return false;
-    return !node.closest('.conversation-container') || (!!targetUserId && !!turn && turn.contains(node));
+    return !turns.some(other => other.contains(node)) || (!!targetUserId && !!turn && turn.contains(node));
   };
   const textsOf = (selector) => Array.from(document.querySelectorAll(selector)).filter(relevant).map(node => clean(node.textContent)).filter(value => value && value.length <= 400);
   let limit = textsOf('[role="alert"],[role="status"],snack-bar-container,mat-snack-bar-container,simple-snack-bar,chat-app-banners,chat-app-announcement-banners,model-response-disclaimers').map(noticeOf).find(Boolean) || null;
-  const composer = document.querySelector('input-container');
+  const composer = document.querySelector('input-container') || document.querySelector('[role="textbox"]')?.closest('form');
   if (!limit && composer) {
     const copy = composer.cloneNode(true);
     for (const node of Array.from(copy.querySelectorAll('rich-textarea,[contenteditable],textarea,input,button,uploader-file-preview-container'))) node.remove();
@@ -73,8 +80,7 @@ export const geminiInspectionScript = String.raw`(targetUserId) => {
   const replyIsNotice = !!targetUserId && text.length <= 300 && !!noticeOf(text);
   if (!limit && replyIsNotice) limit = noticeOf(text);
   const error = textsOf('[role="alert"],snack-bar-container,mat-snack-bar-container,simple-snack-bar').find(value => !noticeOf(value)) || null;
-  const asked = turn ? turn.querySelector('user-query') : null;
-  return {url:location.href,userId,prompt:asked ? (asked.innerText || '').slice(0, 4000) : null,assistantId:response ? ((markdown && markdown.id) || turn.id || 'pending') : null,text:replyIsNotice ? '' : text,complete:finished && !replyIsNotice,busy,error,limit,media};
+  return {url:location.href,userId,prompt:asked ? (asked.innerText || '').slice(0, 4000) : null,assistantId:response ? (response.querySelector('[data-model-response-turn-id]')?.getAttribute('data-model-response-turn-id') || (markdown && markdown.id) || turn.id || 'pending') : null,text:replyIsNotice ? '' : text,complete:finished && !replyIsNotice,busy,error,limit,media};
 }`;
 
 /**
@@ -83,19 +89,8 @@ export const geminiInspectionScript = String.raw`(targetUserId) => {
  */
 export const revealLatestTurnScript = revealScript({ locate: locateTurn, vars: 'turns, turn', start: "turns.at(-1) || document.body", found: 'turn' });
 
-/**
- * Page script that counts what the composer holds. Each attachment is an `uploader-file-preview` tile; a tile that is still uploading contains a progress
- * indicator (a spinner or progress bar) until the upload completes.
- */
-export const composerAttachmentsScript = String.raw`() => {
-  const tiles = Array.from(document.querySelectorAll('uploader-file-preview'));
-  const alert = Array.from(document.querySelectorAll('[role="alert"]')).map(node => (node.textContent || '').trim()).find(Boolean);
-  return {
-    tiles: tiles.length,
-    uploading: tiles.filter(tile => !!tile.querySelector('[role="progressbar"],mat-progress-spinner,mat-spinner,mat-progress-bar')).length,
-    error: alert || null,
-  };
-}`;
+/** Gemini's attachment tiles, newer page first. */
+export const attachmentTiles = ['[data-test-id="attachment-tile"]', 'uploader-file-preview'];
 
 /**
  * Page script returning the email address of the signed-in Google account, or null. The account switcher is a link or button whose aria-label ends in the address
@@ -108,43 +103,3 @@ export const identityScript = String.raw`() => {
   }
   return null;
 }`;
-
-/** Waits for the composer to hydrate once Gemini's page loaded. */
-export const settleScript = (page: string): string => `try{await ${page}.waitForSelector('input-area-v2 [role="textbox"]',{timeout:15000});}catch{}`;
-
-/** BrowserOS script expression over the interactive `snapshot`: true when the page offers the composer (Gemini's is the page's only textbox; its name is localized). */
-export const composerReady = `snapshot.refs.some(ref=>ref.role==='textbox')`;
-
-/** BrowserOS script prelude defining `inside(url)`: true while `url` is a Gemini page whose pathname matches `pathPattern` (a pathname regex source from destinationPathPattern). */
-const guard = (pathPattern: string): string => insideGuard('gemini.google.com', pathPattern);
-
-/**
- * BrowserOS script prelude defining `refOf(snapshot, selector, role)`: the snapshot ref of the `role` element matching the CSS `selector`. Gemini localizes every
- * accessible name, so the element is found by structure in the page and matched to the snapshot by that element's aria-label.
- */
-const refPrelude = `const refOf=async(snapshot,selector,role)=>{const label=(await page.evaluateInPage((sel)=>{const el=document.querySelector(sel);return el?el.getAttribute('aria-label'):null;},selector)).value;return label?snapshot.refs.find(ref=>ref.role===role&&ref.name===label):undefined;};`;
-
-const UPLOAD_ITEM = '[data-test-id="local-images-files-uploader-button"]';
-
-/**
- * BrowserOS script that adds local files to the composer through Gemini's own "Upload & tools" menu (the agent tab intercepts the native picker), re-checking
- * before each step that the tab is still inside `pathPattern`. It returns once the picker received the files; the upload itself continues in the page, so
- * callers poll composerAttachmentsScript until it settles.
- */
-export function uploadScript(pageId: number, pathPattern: string, files: string[]): string {
-  const stay = `if(!inside(snap.url)) throw new Error('Gemini left the expected destination; nothing attached.');`;
-  return `${guard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}let snap=await page.snapshot({mode:'interactive'}); ${stay} const add=await refOf(snap,'input-area-v2 button[aria-haspopup="menu"]','button'); if(!add) throw new Error('Gemini attachment button unavailable.'); await page.click(add.ref); await page.waitForSelector(${JSON.stringify(UPLOAD_ITEM)},{timeout:5000}); snap=await page.snapshot({mode:'interactive'}); ${stay} const item=await refOf(snap,${JSON.stringify(UPLOAD_ITEM)},'menuitem'); if(!item) throw new Error('Gemini upload option unavailable.'); const chooser=await page.click(item.ref); if(!chooser||!chooser.fileChooserOpen) throw new Error('Gemini did not open its file picker.'); await page.upload(null,${JSON.stringify(files)}); return true;`;
-}
-
-/**
- * BrowserOS script that fills the composer and presses Send, re-checking before each step that the tab is still inside `pathPattern` so a prompt is never
- * submitted to a page the caller did not choose. With `attachments` > 0 it also requires exactly that many finished uploads in the composer, so a reloaded tab
- * can never send the caption without its files. An empty `text` is not typed (attachments only). A send button that is disabled or in its stop state (a reply is
- * generating) is never clicked.
- */
-export function submitScript(pageId: number, pathPattern: string, text: string, attachments: number): string {
-  const fill = text ? `await page.fill(editor.ref,${JSON.stringify(text)}); ` : '';
-  const staged = attachments > 0 ? `const held=(await page.evaluateInPage(${composerAttachmentsScript})).value; if(held.tiles!==${attachments}||held.uploading>0) throw new Error('Attachments are not ready in the composer; no prompt submitted.'); ` : '';
-  const sendState = `(await page.evaluateInPage(()=>{const send=document.querySelector('input-area-v2 .send-button');const button=send&&send.querySelector('button');return {stopping:!!send&&send.classList.contains('stop'),disabled:!button||button.getAttribute('aria-disabled')==='true'||button.disabled};})).value`;
-  return `${guard(pathPattern)}const page=browser.page(${pageId}); ${refPrelude}const snap=await page.snapshot({mode:'interactive'}); if(!inside(snap.url)) throw new Error('Gemini left the expected destination; no prompt submitted.'); const editor=await refOf(snap,'input-area-v2 [role="textbox"]','textbox'); if(!editor) throw new Error('Gemini composer unavailable; check login.'); ${fill}const filled=await page.snapshot({mode:'interactive'}); if(!inside(filled.url)) throw new Error('Gemini left the expected destination; no prompt submitted.'); ${staged}const send=await refOf(filled,'input-area-v2 .send-button button','button'); if(!send) throw new Error('Send button unavailable; no prompt submitted.'); const state=${sendState}; if(state.stopping) throw new Error('Gemini is still generating a reply; no prompt submitted.'); if(state.disabled) throw new Error('Send button disabled; no prompt submitted.'); await page.click(send.ref); return {url:(await page.snapshot({mode:'interactive'})).url};`;
-}

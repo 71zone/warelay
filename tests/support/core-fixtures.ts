@@ -92,6 +92,7 @@ export function fakeAdapter(overrides: Partial<AssistantAdapter> = {}): Assistan
     references: chatgptReferences,
     start: async () => {}, stop: async () => {},
     listProjects: async () => [],
+    check: async () => null,
     reply: async () => { throw new Error('Unexpected prompt submission'); },
     ...overrides,
   };

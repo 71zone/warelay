@@ -84,6 +84,11 @@ export interface AssistantAdapter {
    * `signal` cancels the read: implementations abort their in-flight transport and waits, finish bounded cleanup of anything they opened, then reject.
    */
   listProjects(signal?: AbortSignal): Promise<Project[]>;
+  /**
+   * Tries the provider's page without sending anything: that a message could be typed, sent and carry a file, and that `conversationRef`, a saved chat, can be read.
+   * Resolves to what no longer works, as the end of "<name>'s page changed: …", or null. Rejects when the page could not be tried at all.
+   */
+  check(conversationRef: string | null, signal: AbortSignal): Promise<string | null>;
   reply(input: {
     conversationRef: string | null;
     projectRef: string | null;
@@ -137,6 +142,8 @@ export interface Assistant {
   stop(): Promise<void>;
   /** Project catalog of one provider (see {@link AssistantAdapter.listProjects}). */
   listProjects(provider: ProviderId, signal?: AbortSignal): Promise<Project[]>;
+  /** Checks one provider's page (see {@link AssistantAdapter.check}). */
+  check(provider: ProviderId, conversationRef: string | null, signal: AbortSignal): Promise<string | null>;
   reply(input: {
     /** The provider chosen for this contact. */
     provider: ProviderId;

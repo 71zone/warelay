@@ -1,7 +1,7 @@
 import type { AssistantAdapter, Logger } from '../../core/contracts.js';
 import type { MediaStore } from '../../infrastructure/media.js';
 import { createBrowserAssistant, type AssistantDriver } from '../browseros/assistant.js';
-import { chatgptInspectionScript, composerAttachmentsScript, composerReady, revealLatestTurnScript, settleScript, submitScript, uploadScript } from './dom.js';
+import { attachmentTiles, chatgptInspectionScript, revealLatestTurnScript } from './dom.js';
 import { chatgptExtractionScript } from './extract.js';
 import { readProjectCatalog } from './projects.js';
 import { chatgptReferences, destinationPathPattern, isConversationPage, isDestination } from './references.js';
@@ -11,17 +11,14 @@ const driver: AssistantDriver = {
   name: 'ChatGPT',
   home: () => 'https://chatgpt.com/',
   references: chatgptReferences,
-  composerReady,
-  settle: settleScript,
+  host: 'chatgpt.com',
   destinationPathPattern,
   isDestination,
   isConversationPage,
   inspectionScript: chatgptInspectionScript,
   revealScript: revealLatestTurnScript,
   extractionScript: chatgptExtractionScript,
-  composerAttachmentsScript,
-  uploadScript,
-  submitScript,
+  attachmentTiles,
   readProjects: readProjectCatalog,
 };
 

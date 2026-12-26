@@ -7,6 +7,7 @@ import { parseLocalMcpEndpoint } from '../../infrastructure/loopback.js';
 import type { MediaStore } from '../../infrastructure/media.js';
 import { isExpiredSession } from './mcp.js';
 import { resolveBlocks } from './assets.js';
+import { attachmentsScript, probeScript, removeAttachmentScript, submitScript, uploadScript, type Scope } from './composer.js';
 import { extraction } from './extraction.js';
 import { showsPrompt } from './prompt.js';
 import { createBrowserSession, type CatalogRun } from './session.js';
@@ -16,7 +17,8 @@ export interface Destination { conversationUrl: string | null; projectUrl: strin
 
 /**
  * Everything that differs between assistant providers driven through BrowserOS: where their pages live, how to read and operate them, and how to list projects.
- * The scripts are page-side or BrowserOS-side source strings; the engine below owns the sequencing, the retry and not-sent rules and the waiting.
+ * Typing, attaching and sending are the same for all of them (see composer.ts). The scripts are page-side source strings; the engine below owns the sequencing,
+ * the retry and not-sent rules and the waiting.
  */
 export interface AssistantDriver {
   id: ProviderId;
@@ -25,12 +27,11 @@ export interface AssistantDriver {
   /** The new-conversation page, also where the delivery tab starts. Read on every use, so it may follow settings that change at runtime (for example the signed-in account). */
   home(): string;
   references: AssistantReferencePolicy;
-  /** JavaScript expression over the interactive `snapshot` that is true once the page offers the message composer. */
-  composerReady: string;
-  /** BrowserOS script fragment that waits for `url` to hydrate after `page` was opened or navigated to it. */
-  settle(page: string, url: string): string;
-  /** Pathname regex source a page must satisfy to count as `destination`. */
+  /** Hostname of the provider's pages. */
+  host: string;
+  /** Pathname regex source a page must satisfy to count as `destination`, and its flags. */
   destinationPathPattern(destination: Destination): string;
+  pathFlags?: string;
   isDestination(url: string, destination: Destination): boolean;
   /** True when `url` is a conversation page of any scope. */
   isConversationPage(url: string): boolean;
@@ -43,15 +44,8 @@ export interface AssistantDriver {
   revealScript: string;
   /** Page script converting the reply of the newest turn, or of its argument, into an {@link extraction}. */
   extractionScript: string;
-  /** Page script returning how many attachments the composer holds and how many of them are still uploading. */
-  composerAttachmentsScript: string;
-  /** BrowserOS script that puts `files` in the composer of the delivery tab, re-checking that the tab is still on `pathPattern`. It may return before the uploads finish. */
-  uploadScript(pageId: number, pathPattern: string, files: string[]): string;
-  /**
-   * BrowserOS script that fills the composer and sends, re-checking that the tab is still on `pathPattern` and, with `attachments` > 0, that exactly that many
-   * finished uploads are in the composer. It returns `{ url }`, the page address after sending.
-   */
-  submitScript(pageId: number, pathPattern: string, text: string, attachments: number): string;
+  /** Selectors of the attachment tiles in the composer, best first; pictures in the composer are counted when none matches. */
+  attachmentTiles: readonly string[];
   /** Optional: why a page that is not the destination is the wrong one (another account, signed out), as the user-readable reason a prompt was not sent; null when there is nothing more specific to say. */
   misplaced?(url: string): string | null;
   /** Optional page script returning who is signed in (an email address) or null, logged once per change before a prompt is sent. Best effort: a failing script never stops a message. */
@@ -62,7 +56,8 @@ export interface AssistantDriver {
 
 /** `prompt` is the text of the turn's user message as the page shows it, null when there is none. */
 const inspection = z.object({ url: z.string(), userId: z.string().nullable(), prompt: z.string().nullable(), assistantId: z.string().nullable(), text: z.string(), complete: z.boolean(), busy: z.boolean(), error: z.string().nullable(), limit: z.string().nullable(), media: z.boolean() });
-const composerState = z.object({ tiles: z.number(), uploading: z.number(), error: z.string().nullable() });
+const composerState = z.object({ tiles: z.number(), uploading: z.number(), failed: z.boolean(), error: z.string().nullable() });
+const submission = z.discriminatedUnion('sent', [z.object({ sent: z.literal(true), url: z.string().nullable() }), z.object({ sent: z.literal(false), reason: z.string() })]);
 const revealState = z.object({ found: z.boolean() });
 /** A submitted prompt is abandoned only after the provider shows no progress (not generating, text unchanged, or unreachable) for this long. */
 const IDLE_LIMIT_MS = 5 * 60_000;
@@ -73,6 +68,8 @@ const UPLOAD_LIMIT_MS = 3 * 60_000;
 const UPLOAD_POLL_MS = 500;
 /** After a new chat's first prompt, the tab may show some other conversation this long (a page still changing) before the reply is given up. */
 const FOREIGN_PAGE_LIMIT_MS = 5000;
+/** The page check gives a saved chat this long to show its newest exchange. */
+const CHECK_READ_LIMIT_MS = 20_000;
 
 /**
  * An assistant provider through BrowserOS Neo. A conversation or project reference is the provider's canonical URL, so refs map to the pages the tab visits
@@ -80,7 +77,7 @@ const FOREIGN_PAGE_LIMIT_MS = 5000;
  */
 export function createBrowserAssistant(driver: AssistantDriver, options: { endpoint: string; logger: Logger; media: MediaStore }): AssistantAdapter {
   const { name } = driver;
-  const browser = createBrowserSession({ endpoint: parseLocalMcpEndpoint(options.endpoint), logger: options.logger, name, home: driver.home, composerReady: driver.composerReady, settle: driver.settle });
+  const browser = createBrowserSession({ endpoint: parseLocalMcpEndpoint(options.endpoint), logger: options.logger, name, home: driver.home });
   let working = false;
   let lastRevealFailure = '';
   let lastIdentity: string | null = null;
@@ -89,21 +86,25 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
     return inspection.parse(await browser.evaluate(driver.inspectionScript, targetUserId));
   }
   async function composerAttachments(): Promise<z.infer<typeof composerState>> {
-    return composerState.parse(await browser.evaluate(driver.composerAttachmentsScript));
+    return composerState.parse(await browser.evaluate(attachmentsScript(driver.attachmentTiles)));
   }
   /** Puts `files` in the composer and waits until the provider has finished uploading every one. Nothing is submitted, so any failure here leaves the prompt unsent. */
-  async function attach(files: Attachment[], pathPattern: string): Promise<void> {
+  async function attach(files: Attachment[], scope: Scope): Promise<void> {
     const pageId = browser.pageId;
     if (pageId === null) throw new Error(`${name} tab is not open.`);
     try {
+      // Claude keeps a draft with its files across page loads, so what an earlier attempt staged has to be taken out again.
+      for (let tries = 0; tries < 10 && await browser.evaluate(removeAttachmentScript) === true; tries++) await setTimeout(UPLOAD_POLL_MS);
       if ((await composerAttachments()).tiles > 0) throw new Error(`The ${name} composer already holds attachments from an earlier attempt; no prompt submitted.`);
-      await browser.run(driver.uploadScript(pageId, pathPattern, files.map(file => file.path)), undefined, files);
+      const { problem } = z.object({ problem: z.string().nullable() }).parse(await browser.run(uploadScript(pageId, scope, files.map(file => file.path)), undefined, files));
+      if (problem) throw new Error(`${name} did not take the attachment because ${problem}. Its page may have changed. Nothing was sent.`);
       const deadline = Date.now() + UPLOAD_LIMIT_MS;
       let steady = 0;
       for (;;) {
         const state = await composerAttachments();
         steady = state.tiles === files.length && state.uploading === 0 ? steady + 1 : 0;
         if (steady >= 2) return;
+        if (state.failed) throw new Error(`${name} could not upload ${files.length === 1 ? 'the attachment' : 'the attachments'}${state.error ? `: ${state.error}` : ''}. No prompt submitted.`);
         if (Date.now() >= deadline) throw new Error(`${name} did not finish uploading ${files.length === 1 ? 'the attachment' : 'the attachments'} (${state.tiles} of ${files.length} present, ${state.uploading} still uploading)${state.error ? `: ${state.error}` : ''}. No prompt submitted.`);
         await setTimeout(UPLOAD_POLL_MS);
       }
@@ -166,6 +167,24 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
     },
     stop: () => browser.stop(),
     listProjects(signal?: AbortSignal): Promise<Project[]> { return browser.readCatalog((run, pageId, catalogSignal) => driver.readProjects(run, pageId, options.logger, catalogSignal), signal); },
+    check(conversationRef, signal) {
+      return browser.inScratchTab(async (run, pageId) => {
+        const { problem } = z.object({ problem: z.string().nullable() }).parse(await run(probeScript(pageId), signal));
+        if (problem || conversationRef === null) return problem;
+        const read = (script: string): Promise<unknown> => run(`return (await browser.page(${pageId}).evaluateInPage(${script},null)).value;`, signal);
+        await run(`await browser.page(${pageId}).goto(${JSON.stringify(conversationRef)});return true;`, signal);
+        const deadline = Date.now() + CHECK_READ_LIMIT_MS;
+        for (;;) {
+          await setTimeout(1000, undefined, { signal });
+          await read(driver.revealScript);
+          const seen = inspection.parse(await read(driver.inspectionScript));
+          if (seen.userId && seen.assistantId && (seen.busy || (seen.complete && (seen.text.trim() || seen.media)))) return null;
+          if (Date.now() < deadline) continue;
+          // A chat that was deleted or moved says nothing about the page itself.
+          return driver.isDestination(seen.url, { conversationUrl: conversationRef, projectUrl: null }) ? 'the messages of a saved chat could not be read' : null;
+        }
+      }, signal);
+    },
     async reply(input): Promise<{ conversationRef: string; text: string; blocks?: ReplyBlock[] }> {
       if (working) throw new Error('Browser adapter is already processing a message.');
       working = true;
@@ -218,13 +237,18 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
           if (conversationUrl && !before.userId) throw new Error(`The saved ${name} conversation did not show its messages. No prompt submitted.`);
           const pageId = browser.pageId;
           if (pageId === null) throw new Error(`${name} tab is not open.`);
-          if (input.attachments.length > 0) await attach(input.attachments, pathPattern);
+          const scope = { name, host: driver.host, pathPattern, flags: driver.pathFlags };
+          if (input.attachments.length > 0) await attach(input.attachments, scope);
           await input.onSubmitting();
           attempting = true;
-          const sent = await browser.run(driver.submitScript(pageId, pathPattern, input.text, input.attachments.length));
+          const sent = submission.parse(await browser.run(submitScript(pageId, scope, input.text, input.attachments.length, driver.attachmentTiles)));
+          if (!sent.sent) {
+            attempting = false;
+            throw new Error(`${name} did not take the message because ${sent.reason}. Its page may have changed. Nothing was sent.`);
+          }
           submitted = true;
           // The address of a new chat is only trusted once the page shows our prompt (see the loop below).
-          if (saved) await remember(z.object({ url: z.string() }).parse(sent).url);
+          if (saved && sent.url) await remember(sent.url);
           return before;
         };
         let before;

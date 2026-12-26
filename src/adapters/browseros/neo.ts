@@ -45,8 +45,6 @@ const facade = String.raw`(files) => {
     return refs;
   };
   const wrap = page => {
-    let chooser = null;
-    if (Object.keys(files).length) page.on('filechooser', opened => { chooser = opened; });
     const selectors = [];
     const seen = new Map();
     const read = async () => {
@@ -77,13 +75,8 @@ const facade = String.raw`(files) => {
       goto: url => page.goto(url),
       close: () => page.close(),
       snapshot: read,
-      async click(ref) {
-        await (await usable(ref)).click({ timeout: 5000 });
-        for (let waited = 0; Object.keys(files).length && !chooser && waited < 1000; waited += 100) await sleep(100);
-        return { fileChooserOpen: chooser !== null };
-      },
+      click: async ref => (await usable(ref)).click({ timeout: 5000 }),
       fill: async (ref, value) => (await usable(ref)).fill(value, { timeout: 10000 }),
-      upload: (_ref, paths) => chooser.setFiles(paths.map(payload)),
       waitForSelector: (selector, options) => page.locator(selector).first().waitFor(options),
       async evaluateInPage(script, ...args) {
         return { value: await page.evaluate('(' + String(script) + ')(' + args.map(arg => JSON.stringify(arg) ?? 'undefined').join(',') + ')') };
