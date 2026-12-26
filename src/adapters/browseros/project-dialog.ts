@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { Outcome } from '../../core/ports.js';
 
 /** Longest project name warelay creates on an assistant; longer names are refused before any browser is touched. */
@@ -20,7 +21,7 @@ export interface ProjectDialog { nameRef: string; value: string; submitRef: stri
 
 const indentOf = (line: string): number => line.length - line.trimStart().length;
 const refOf = /\[ref=(e\d+)\]/;
-const fieldValue = /\[ref=e\d+\][^:]*(?::\s*(".*"))?\s*$/;
+const fieldValue = /\[ref=e\d+\][^:]*(?::\s*(.*\S))?\s*$/;
 
 /** Lines of the block opened by the line at `start`: everything after it that is indented deeper. */
 function blockAfter(lines: string[], start: number): string[] {
@@ -55,9 +56,10 @@ export function parseProjectDialog(snapshot: string): ProjectDialog | null {
       if (!ref) continue;
       if (/^\s*- textbox\b/.test(row) && nameRef === null) {
         nameRef = ref;
-        const quoted = fieldValue.exec(row)?.[1];
-        if (quoted) {
-          try { const parsed: unknown = JSON.parse(quoted); if (typeof parsed === 'string') value = parsed; } catch { /* not a quoted value: leave empty */ }
+        const shown = fieldValue.exec(row)?.[1];
+        if (shown) {
+          // Newer BrowserOS prints a value bare and quotes it only when YAML needs it.
+          try { value = shown.startsWith('"') ? z.string().parse(JSON.parse(shown)) : shown; } catch { /* not a readable value: leave empty */ }
         }
       } else if (/^\s*- button\b/.test(row)) submit = { ref, disabled: row.includes('[disabled]') };
     }

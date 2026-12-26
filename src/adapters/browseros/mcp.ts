@@ -5,10 +5,13 @@ import { Ajv } from 'ajv';
 import { fullFormats } from 'ajv-formats/dist/formats.js';
 import { z } from 'zod';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Attachment } from '../../core/contracts.js';
+import { isPlaywrightRun, runOnPlaywright } from './neo.js';
 
 const runResult = z.object({ ok: z.boolean(), value: z.unknown().optional(), error: z.unknown().optional() });
 
-export interface McpConnection { client: Client; tools: Tool[]; runName: string }
+/** `playwright` is true for servers whose `run` tool speaks Playwright's API (see neo.ts). */
+export interface McpConnection { client: Client; tools: Tool[]; runName: string; playwright: boolean }
 
 /** BrowserOS Neo advertises each tool under one of these names depending on how the server is mounted. */
 const toolNames = (base: 'run' | 'tabs'): string[] => [base, `browseros_neo_${base}`, `mcp__browseros_neo_${base}`];
@@ -46,7 +49,7 @@ export async function openMcp(endpoint: URL, signal?: AbortSignal): Promise<McpC
     const { tools } = await client.listTools(undefined, { signal });
     const found = findTool(tools, 'run');
     if (!found) throw new Error('The MCP server does not expose BrowserOS Neo run.');
-    return { client, tools, runName: found.name };
+    return { client, tools, runName: found.name, playwright: isPlaywrightRun(found) };
   } catch (error) { await client.close().catch(() => undefined); throw signal?.aborted ? signal.reason : error; }
 }
 
@@ -81,9 +84,11 @@ async function readSavedValue(connection: Pick<McpConnection, 'client' | 'runNam
  * Runs one BrowserOS script; returns its value and the logical task handle the server reported, if any.
  * `signal` cancels the wait and rejects with the signal's reason. The SDK only abandons the request: the underlying HTTP exchange ends when the caller closes the client.
  * `maxChars` asks for a larger inline result, for scripts that return binary data as base64; a value over the server's cap is read back in slices.
+ * `files` are the attachments the script uploads: servers with the Playwright API get their bytes, older ones read the paths themselves.
  */
-export async function runScript(connection: Pick<McpConnection, 'client' | 'runName'>, code: string, session: string | undefined, signal?: AbortSignal, maxChars = DEFAULT_RESULT_CHARS): Promise<{ value: unknown; session: string | undefined }> {
+export async function runScript(connection: Pick<McpConnection, 'client' | 'runName' | 'playwright'>, code: string, session: string | undefined, signal?: AbortSignal, maxChars = DEFAULT_RESULT_CHARS, files?: readonly Attachment[]): Promise<{ value: unknown; session: string | undefined }> {
   signal?.throwIfAborted();
+  if (connection.playwright) return { value: await runOnPlaywright(connection.client, connection.runName, code, signal, files), session };
   const result = await connection.client.callTool({ name: connection.runName, arguments: { code, timeout: 25000, maxChars, ...(session ? { session } : {}) } }, undefined, { timeout: 35000, signal })
     .catch((error: unknown) => { throw signal?.aborted ? signal.reason : error; });
   if (result.isError) {
@@ -107,8 +112,12 @@ export async function runScript(connection: Pick<McpConnection, 'client' | 'runN
   return { value: saved.success ? await readSavedValue(connection, saved.data, next, signal) : parsed.data.value, session: next };
 }
 
-/** Re-attaches a fresh MCP session to an existing app-owned tab group by opening a blank tab in it, which makes the group's pages ours again. */
-export async function reclaimTabGroup(connection: Pick<McpConnection, 'client' | 'tools'>, groupId: string): Promise<void> {
+/**
+ * Re-attaches a fresh MCP session to an existing app-owned tab group by opening a blank tab in it, which makes the group's pages ours again.
+ * A server with the Playwright API lets every session use every tab, so there is nothing to reclaim.
+ */
+export async function reclaimTabGroup(connection: Pick<McpConnection, 'client' | 'tools' | 'playwright'>, groupId: string): Promise<void> {
+  if (connection.playwright) return;
   const tabs = findTool(connection.tools, 'tabs');
   if (!tabs) throw new Error('BrowserOS does not expose tab-group recovery.');
   const reclaimed = await connection.client.callTool({ name: tabs.name, arguments: { action: 'new', groupId, url: 'about:blank' } }, undefined, { timeout: 15000 });

@@ -97,7 +97,7 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
     if (pageId === null) throw new Error(`${name} tab is not open.`);
     try {
       if ((await composerAttachments()).tiles > 0) throw new Error(`The ${name} composer already holds attachments from an earlier attempt; no prompt submitted.`);
-      await browser.run(driver.uploadScript(pageId, pathPattern, files.map(file => file.path)));
+      await browser.run(driver.uploadScript(pageId, pathPattern, files.map(file => file.path)), undefined, files);
       const deadline = Date.now() + UPLOAD_LIMIT_MS;
       let steady = 0;
       for (;;) {
@@ -201,7 +201,7 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
           if (browser.pageId === null) { await browser.openPage(target); navigated = true; }
           else if (!conversationUrl || browser.currentUrl !== target) { await browser.navigate(target); navigated = true; }
           // A freshly loaded long conversation starts at its top, where the newest turn is not mounted: bring it into view so the first read sees the real latest turn.
-          if (conversationUrl) await reveal(null);
+          for (let tries = 0; conversationUrl && !await reveal(null) && tries < 5; tries++) await setTimeout(500);
           let before = await inspect();
           if (!navigated && !driver.isDestination(before.url, destination)) { await browser.navigate(target); before = await inspect(); }
           if (!driver.isDestination(before.url, destination)) {
@@ -214,6 +214,8 @@ export function createBrowserAssistant(driver: AssistantDriver, options: { endpo
           if (before.limit) throw limited(before.limit);
           if (before.busy) throw conversationUrl ? new ContactPageError('This conversation is already generating a response.') : new Error('This conversation is already generating a response.');
           if (before.error) throw new Error(`${name}: ${before.error}`);
+          // Without the earlier turns, the newest old reply would be taken for the answer to this message once the page catches up.
+          if (conversationUrl && !before.userId) throw new Error(`The saved ${name} conversation did not show its messages. No prompt submitted.`);
           const pageId = browser.pageId;
           if (pageId === null) throw new Error(`${name} tab is not open.`);
           if (input.attachments.length > 0) await attach(input.attachments, pathPattern);

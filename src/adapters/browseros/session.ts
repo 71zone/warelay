@@ -1,8 +1,7 @@
 import { z } from 'zod';
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { Logger, Project } from '../../core/contracts.js';
+import type { Attachment, Logger, Project } from '../../core/contracts.js';
 import { SingleFlight } from '../../core/single-flight.js';
-import { isExpiredSession, listPagesPrelude, openMcp, reclaimTabGroup, runScript } from './mcp.js';
+import { isExpiredSession, listPagesPrelude, openMcp, reclaimTabGroup, runScript, type McpConnection } from './mcp.js';
 
 /** Upper bound for closing the catalog's scratch tab after the read ended or was cancelled. */
 const SCRATCH_CLEANUP_MS = 5000;
@@ -31,8 +30,8 @@ export interface BrowserSessionOptions {
  * client and scratch tab and never reads or writes delivery state.
  */
 export interface BrowserSession {
-  /** Runs one BrowserOS script on the delivery session; `maxChars` raises the size cap of the script's result (default 500000). */
-  run(code: string, maxChars?: number): Promise<unknown>;
+  /** Runs one BrowserOS script on the delivery session; `maxChars` raises the size cap of the script's result (default 500000), `files` are the attachments it uploads. */
+  run(code: string, maxChars?: number, files?: readonly Attachment[]): Promise<unknown>;
   /** Runs `script` inside the delivery page (evaluateInPage), passing `argument` when given, and returns its value. */
   evaluate(script: string, argument?: unknown): Promise<unknown>;
   readonly connected: boolean;
@@ -63,30 +62,31 @@ export interface BrowserSession {
 
 export function createBrowserSession(options: BrowserSessionOptions): BrowserSession {
   const { endpoint, logger, name, home, composerReady, settle } = options;
-  let client: Client | null = null;
-  let runName = '';
+  let connection: McpConnection | null = null;
   let pageId: number | null = null;
   let groupId: string | null = null;
   let session: string | undefined;
   let currentUrl: string | null = null;
   const catalog = new SingleFlight<Project[]>();
+  /** BrowserOS script fragment that waits up to about 6 seconds for `page` to show the composer and leaves the last read in `snapshot`: a loaded page may still be hydrating. */
+  const awaitComposer = `let snapshot=await page.snapshot({mode:'interactive'});for(let tries=0;tries<12&&!(${composerReady});tries++){await page.evaluateInPage(()=>new Promise(done=>setTimeout(done,500)));snapshot=await page.snapshot({mode:'interactive'});}`;
 
-  async function run(code: string, maxChars?: number): Promise<unknown> {
-    if (!client) throw new Error('BrowserOS is not connected.');
-    const result = await runScript({ client, runName }, code, session, undefined, maxChars);
+  async function run(code: string, maxChars?: number, files?: readonly Attachment[]): Promise<unknown> {
+    if (!connection) throw new Error('BrowserOS is not connected.');
+    const result = await runScript(connection, code, session, undefined, maxChars, files);
     session = result.session;
     return result.value;
   }
   async function disconnect(): Promise<void> {
-    const previous = client;
-    client = null; session = undefined; runName = '';
-    await previous?.close().catch(() => undefined);
+    const previous = connection;
+    connection = null; session = undefined;
+    await previous?.client.close().catch(() => undefined);
   }
   async function connect(): Promise<void> {
-    if (client) return;
+    if (connection) return;
     const opened = await openMcp(endpoint);
     try {
-      runName = opened.runName; client = opened.client;
+      connection = opened;
       const listed = await run(`${listPagesPrelude}return await listPages();`);
       if (pageId !== null && groupId) {
         const pages = z.array(z.object({ pageId: z.number(), groupId: z.string().nullable().optional() })).parse(listed);
@@ -97,10 +97,10 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
           pageId = recovered?.pageId ?? null; currentUrl = recovered?.url ?? null;
         } else { pageId = null; groupId = null; currentUrl = null; }
       }
-    } catch (error) { await opened.client.close().catch(() => undefined); client = null; throw error; }
+    } catch (error) { await opened.client.close().catch(() => undefined); connection = null; throw error; }
   }
   async function openPage(url: string): Promise<void> {
-    const value = await run(`${listPagesPrelude}const page=${pageId === null ? `await browser.open(${JSON.stringify(url)})` : `browser.page(${pageId})`};${pageId !== null && currentUrl !== url ? `await page.goto(${JSON.stringify(url)});` : ''}${settle('page', url)}const snapshot=await page.snapshot({mode:'interactive'});const own=(await listPages()).find(item=>item.pageId===page.id);return {pageId:page.id,groupId:own?.groupId,ready:${composerReady}};`);
+    const value = await run(`${listPagesPrelude}const page=${pageId === null ? `await browser.open(${JSON.stringify(url)})` : `browser.page(${pageId})`};${pageId !== null && currentUrl !== url ? `await page.goto(${JSON.stringify(url)});` : ''}${settle('page', url)}${awaitComposer}const own=(await listPages()).find(item=>item.pageId===page.id);return {pageId:page.id,groupId:own?.groupId,ready:${composerReady}};`);
     const parsed = pageResult.parse(value);
     pageId = parsed.pageId; groupId = parsed.groupId; currentUrl = url;
     if (!parsed.ready) throw new Error(`${name} composer not found. Sign in or complete verification in BrowserOS, then check Browser again.`);
@@ -111,8 +111,8 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
     logger('BrowserOS reconnected.');
   }
   async function ping(): Promise<void> {
-    if (!client) throw new Error('BrowserOS is not connected.');
-    await client.ping({ timeout: 10000 });
+    if (!connection) throw new Error('BrowserOS is not connected.');
+    await connection.client.ping({ timeout: 10000 });
   }
 
   // `signal` is the catalog's own controller signal. It cancels every request and wait; the cleanup below never uses it (it is already aborted), and instead
@@ -142,7 +142,7 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
   return {
     run,
     evaluate: (script, argument) => run(`const result = await browser.page(${JSON.stringify(pageId)}).evaluateInPage(${script}${argument === undefined ? '' : `,${JSON.stringify(argument)}`}); return result.value;`),
-    get connected() { return client !== null; },
+    get connected() { return connection !== null; },
     forgetPage() { pageId = null; groupId = null; currentUrl = null; },
     get pageId() { return pageId; },
     get currentUrl() { return currentUrl; },
@@ -156,7 +156,7 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
           if (busy()) { logger(`BrowserOS is reachable. ${name} is processing the current message.`); return; }
           if (pageId === null) await openPage(home());
           else {
-            const ready = await run(`const snapshot=await browser.page(${pageId}).snapshot({mode:'interactive'}); return ${composerReady};`);
+            const ready = await run(`const page=browser.page(${pageId});${awaitComposer}return ${composerReady};`);
             if (ready !== true) throw new Error(`${name} composer unavailable. Check sign-in in BrowserOS.`);
           }
           logger(`Connected to BrowserOS Neo; ${name} composer is available.`);
@@ -170,14 +170,14 @@ export function createBrowserSession(options: BrowserSessionOptions): BrowserSes
     },
     openPage,
     async navigate(url): Promise<void> {
-      await run(`const page=browser.page(${pageId}); await page.goto(${JSON.stringify(url)});${settle('page', url)} return true;`);
+      await run(`const page=browser.page(${pageId}); await page.goto(${JSON.stringify(url)});${settle('page', url)}${awaitComposer}return true;`);
       currentUrl = url;
     },
     reconnect,
     async stop(): Promise<void> {
       catalog.cancel(new Error(`${name} adapter stopped.`));
       await catalog.drained();
-      if (!client) return;
+      if (!connection) return;
       try { if (pageId !== null) await run(`await browser.page(${pageId}).close(); return true;`); }
       catch (error) {
         if (!isExpiredSession(error)) throw error;
