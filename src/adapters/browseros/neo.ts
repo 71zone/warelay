@@ -77,6 +77,7 @@ const facade = String.raw`(files) => {
       snapshot: read,
       click: async ref => (await usable(ref)).click({ timeout: 5000 }),
       fill: async (ref, value) => (await usable(ref)).fill(value, { timeout: 10000 }),
+      fillSelector: (selector, value) => page.locator(selector).fill(value, { timeout: 10000 }),
       waitForSelector: (selector, options) => page.locator(selector).first().waitFor(options),
       async evaluateInPage(script, ...args) {
         return { value: await page.evaluate('(' + String(script) + ')(' + args.map(arg => JSON.stringify(arg) ?? 'undefined').join(',') + ')') };

@@ -38,9 +38,14 @@ const countAttachments = (tiles: readonly string[]): string => String.raw`
   };
 `;
 
-/** Page script: `{ missing, label }`, where `missing` says why the page offers no usable composer (null when it does) and `label` is the composer's accessible name. */
+/**
+ * Page script: `{ missing, label }`, where `missing` says why the page offers no usable composer (null when it does) and `label` is the composer's accessible
+ * name. It also marks the composer with `data-warelay-composer`, so it can be typed in without searching for it again.
+ */
 export const composerScript = String.raw`() => {
   ${findComposer}
+  for (const node of document.querySelectorAll('[data-warelay-composer]')) if (node !== composer) node.removeAttribute('data-warelay-composer');
+  if (composer) composer.setAttribute('data-warelay-composer', '');
   return { missing, label: composer ? composer.getAttribute('aria-label') : null };
 }`;
 
@@ -60,8 +65,12 @@ export interface Scope { name: string; host: string; pathPattern: string; flags?
 
 const guard = (scope: Scope): string => insideGuard(scope.host, scope.pathPattern, scope.flags);
 
-/** Reads the composer's snapshot ref into `editor` (undefined when it is not certain), given `composer` from {@link composerScript}. */
-const findEditor = `const squash=text=>(text||'').replace(/\\s+/g,' ').trim();const editors=(await page.snapshot({mode:'interactive'})).refs.filter(ref=>ref.role==='textbox');const named=editors.filter(ref=>squash(ref.name)===squash(composer.label));const editor=editors.length===1?editors[0]:named.length===1?named[0]:undefined;`;
+/**
+ * Declares `type(text)`, which replaces the composer's text, or undefined when the composer cannot be typed in; needs `composer` from {@link composerScript}.
+ * The marked element is used wherever the server can address it, because a snapshot can leave the composer out (observed live on a long ChatGPT conversation).
+ * Older servers only fill snapshot refs.
+ */
+const declareType = `let type;if(page.fillSelector) type=async text=>{await page.evaluateInPage(${composerScript});await page.fillSelector('[data-warelay-composer]',text);};else{const squash=text=>(text||'').replace(/\\s+/g,' ').trim();const editors=(await page.snapshot({mode:'interactive'})).refs.filter(ref=>ref.role==='textbox');const named=editors.filter(ref=>squash(ref.name)===squash(composer.label));const editor=editors.length===1?editors[0]:named.length===1?named[0]:undefined;if(editor) type=text=>page.fill(editor.ref,text);}`;
 
 /**
  * BrowserOS script that puts `files` in the page's own file input, which is what its file picker would do and needs neither a menu nor the native dialog. It
@@ -107,7 +116,7 @@ export function submitScript(pageId: number, scope: Scope, text: string, attachm
     setTimeout(() => send.click(), 0);
     return { state: 'sent' };
   }`;
-  const fill = text ? `${findEditor}if(!editor) return {sent:false,reason:'its message box cannot be typed in'};await page.fill(editor.ref,${JSON.stringify(text)});` : '';
+  const fill = text ? `${declareType}if(!type) return {sent:false,reason:'its message box cannot be typed in'};await type(${JSON.stringify(text)});` : '';
   return `const page=browser.page(${pageId});${awaitComposer}if(composer.missing) return {sent:false,reason:composer.missing};${fill}let pressed;for(let tries=0;tries<20;tries++){if(tries)await sleep();pressed=(await page.evaluateInPage(${press})).value;if(pressed.state!=='wait') break;}if(pressed.state!=='sent') return {sent:false,reason:pressed.reason};try{await sleep();return {sent:true,url:(await page.evaluateInPage(()=>location.href)).value};}catch{return {sent:true,url:null};}`;
 }
 
@@ -120,7 +129,7 @@ export function probeScript(pageId: number): string {
     if (send.disabled || send.getAttribute('aria-disabled') === 'true') return 'its Send button stayed disabled';
     return document.querySelector('input[type="file"]') ? null : 'it offers no way to attach a file';
   }`;
-  return `const page=browser.page(${pageId});${awaitComposer}if(composer.missing) return {problem:composer.missing};${findEditor}if(!editor) return {problem:'its message box cannot be typed in'};await page.fill(editor.ref,'a');let problem;for(let tries=0;tries<10;tries++){await sleep();problem=(await page.evaluateInPage(${look})).value;if(!problem) break;}await page.fill(editor.ref,'');return {problem};`;
+  return `const page=browser.page(${pageId});${awaitComposer}if(composer.missing) return {problem:composer.missing};${declareType}if(!type) return {problem:'its message box cannot be typed in'};await type('a');let problem;for(let tries=0;tries<10;tries++){await sleep();problem=(await page.evaluateInPage(${look})).value;if(!problem) break;}await type('');return {problem};`;
 }
 
 /**
