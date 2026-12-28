@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.2](https://github.com/71zone/warelay/compare/warelay-v1.3.1...warelay-v1.3.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* give a slow browser more time to send a message ([28408a5](https://github.com/71zone/warelay/commit/28408a54ac9ef81b638dda6434bc6d7a684415b5))
+
 ## [1.3.1](https://github.com/71zone/warelay/compare/warelay-v1.3.0...warelay-v1.3.1) (2026-12-26)
 
 
