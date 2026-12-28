@@ -117,9 +117,14 @@ const inline = z.object({ value: z.unknown() }).strict();
 const saved = z.object({ outputId: z.string(), part: z.string(), bytes: z.number() });
 const slices = z.object({ data: z.array(z.string()), next: z.number().nullable() });
 
+/**
+ * Time one run may take. When the browser is throttled every page call takes a second or more, and a run cut off while it sends leaves warelay unable to tell
+ * whether the message left, which pauses the contact. So this is well above what a slow send needs.
+ */
+const RUN_LIMIT_MS = 90_000;
 /** Runs `code` as is on a Playwright server and returns the JSON value it returned. */
 async function call(client: Client, runName: string, code: string, signal?: AbortSignal): Promise<unknown> {
-  const result = await client.callTool({ name: runName, arguments: { code, timeout: 25000 } }, undefined, { timeout: 35000, signal })
+  const result = await client.callTool({ name: runName, arguments: { code, timeout: RUN_LIMIT_MS } }, undefined, { timeout: RUN_LIMIT_MS + 10_000, signal })
     .catch((error: unknown) => { throw signal?.aborted ? signal.reason : error; });
   const text = z.array(z.object({ type: z.string(), text: z.string().optional() })).parse(result.content).find(item => item.type === 'text')?.text ?? '';
   if (result.isError) {
